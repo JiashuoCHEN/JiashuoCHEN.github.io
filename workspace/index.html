@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' https://*.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' https://*.supabase.co http://127.0.0.1:18773; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">
 <title>Research Workspace — Dataset Review</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="workspace-v2.css">
 <script defer src="config.js"></script>
-<script defer src="app.js"></script>
+<script defer src="app.js?v=20261203-autoreview"></script>
 </head>
 <body>
 <aside class="sidebar">
@@ -69,7 +69,7 @@
     <div class="settings-grid"><article class="panel"><header class="panel-header"><h3>账户</h3></header><div class="panel-body stack"><strong id="account">未登录</strong><p class="hint">使用管理员创建的独立用户名和密码。请勿使用 ChatGPT 密码。</p><button id="accessLogin" class="btn">成员登录</button></div></article><article class="panel"><header class="panel-header"><h3>权限策略</h3></header><div class="panel-body stack"><p>项目成员：独立的查看、审核和管理员权限。</p><p>对话成员：逐会话授权，仅查看或允许交互。</p><p class="hint">后端以数据库行级访问控制验证，未授权成员不能读取图像和消息。</p></div></article><article class="panel"><header class="panel-header"><h3>部署状态</h3></header><dl class="panel-body status-list"><dt>前端与本地审核</dt><dd>可用</dd><dt>认证与私有存储</dt><dd id="backend">待配置</dd><dt>共享 AI</dt><dd>待部署</dd></dl></article></div>
     <article id="adminAccess" class="panel" hidden><header class="panel-header"><div><h3>Member permissions</h3><p class="hint">项目审核与对话写入分别授权。</p></div><span class="pill">Owner only</span></header><div class="panel-body stack"><label for="adminProject">科研项目</label><select id="adminProject"></select><label for="adminThread">共享对话</label><select id="adminThread"></select><div id="adminMembers" class="stack"></div><p id="adminStatus" class="hint" role="status"></p></div></article>
     <article class="panel review-tools"><header class="panel-header"><h3>数据管理</h3></header><div class="panel-body"><div class="toolbar"><button id="load" class="btn">本地载入预览图</button><button id="restore" class="btn">导入审核记录</button><button id="export" class="btn" disabled>导出审核 JSON</button><button id="refresh" class="btn" hidden>刷新共享数据</button></div><p class="hint">筛选页面只保留核心审核操作。数据导入、导出和刷新在此处管理。</p></div></article>
-    <article class="panel review-tools" id="batchTools" hidden><header class="panel-header"><h3>远程批次 · 原始 PNG</h3></header><div class="panel-body stack"><p class="hint">选择远程交付的批次文件夹（preview_manifest.json 和 previews 子目录）。管理员首次登记后，两位成员各自载入同一份原图，共享审核决定。原始 PNG 不上传至云端。</p><div class="toolbar"><button id="attachBatch" class="btn">载入新批次 / 连接本地原图</button><button id="finalBatch" class="btn primary" disabled>完成并导出回传清单</button></div><p id="batchStatus" role="status" class="hint"></p></div></article>
+    <article class="panel review-tools" id="batchTools" hidden><header class="panel-header"><h3>远程批次 · 原始 PNG</h3></header><div class="panel-body stack"><p class="hint">新候选由本地同步桥自动登记并读取原图，历史已审核项默认隐藏。仅在本地桥不可用时手动选择批次文件夹。原始 PNG 不上传至云端。</p><div class="toolbar"><button id="attachBatch" class="btn">手动连接批次（备用）</button><button id="finalBatch" class="btn primary" disabled>完成并导出回传清单</button></div><p id="batchStatus" role="status" class="hint"></p></div></article>
     <input type="file" id="batchFolder" webkitdirectory multiple hidden>
     <input type="file" id="files" multiple accept="image/png,image/jpeg,image/webp" hidden><input type="file" id="reviewFile" accept=".json,application/json" hidden>
   </section>

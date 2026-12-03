@@ -22,11 +22,15 @@ let inviteToken=null, activationSession=null, pollBusy=false, lastThreadSignatur
 let reviewBatches=[], activeBatch="legacy", localBatchFiles=new Map();
 const REVIEW_BRIDGE="http://127.0.0.1:18773";
 let reviewSyncBusy=false,reviewSyncSignature="",reviewSyncStatus="尚未连接本地同步桥";
+let cloudPublishBusy=false;
 const selected = () => assets.find(a=>a.id===current);
 const batchAssets = () => activeBatch==="queue"?assets.filter(a=>!!a.review_batch_id):assets.filter(a=>(a.review_batch_id||"legacy")===activeBatch);
 const selectedBatch = () => reviewBatches.find(b=>b.id===activeBatch);
 const autoPreview = a => !!a?.review_batch_id && /^stereo3000_batch_\d{3}$/.test(reviewBatches.find(b=>b.id===a.review_batch_id)?.batch_key||"");
 const localBridgeAllowed = () => window.location?.origin==="https://jiashuochen.github.io";
+const hasOwnerRole = () => [...projectRoles.values()].includes("owner");
+const canUseBridge = a => autoPreview(a)&&localBridgeAllowed()&&projectRoles.get(a.project_id)==="owner";
+const cloudReady = a => !!a?.review_copy_ready_at&&!!a.review_copy_sha256;
 const visible = () => batchAssets().filter(a=>filter==="all" || a.status===filter || (filter==="pending"&&a.status==="hold"));
 const message = text => { $("notice").textContent = text; };
 const validStatus = s => Object.hasOwn(states,s);
@@ -58,15 +62,21 @@ function render() {
   const index=list.findIndex(x=>x.id===current); $("position").textContent=(index+1)+" / "+list.length;
   $("export").disabled=!rows.length||busy;
   $("finalBatch").disabled=!session||!batch||busy||projectRoles.get(batch.project_id)!=="owner"||totals.pending+totals.hold>0;
-  $("batchStatus").textContent=activeBatch==="queue"?"新增候选 · "+rows.length+" 张 · "+reviewSyncStatus+"；最终清单可按批次冻结":batch?batch.batch_key+" · "+rows.length+" 张 · "+(localBatchFiles.has(batch.id)?"本地原图已连接":autoPreview(a)?reviewSyncStatus:"尚未连接本地原图")+(batch.finalized_at?" · 已冻结":""):"当前为历史候选图。";
+  const allNew=assets.filter(x=>x.review_batch_id);
+  const ready=allNew.filter(cloudReady).length;
+  $("cloudCopyLoad").hidden=!session||!hasOwnerRole();
+  $("cloudCopyLoad").disabled=cloudPublishBusy||busy||!allNew.length||ready===allNew.length;
+  if(!cloudPublishBusy)$("cloudCopyStatus").textContent="私有云端审核图 "+ready+" / "+allNew.length;
+  $("batchStatus").textContent=activeBatch==="queue"?"新增候选 · "+rows.length+" 张 · 云端可用 "+rows.filter(cloudReady).length+" 张；最终清单可按批次冻结":batch?batch.batch_key+" · "+rows.length+" 张 · 云端可用 "+rows.filter(cloudReady).length+" 张"+(batch.finalized_at?" · 已冻结":""):"当前为历史候选图。";
   for(const b of document.querySelectorAll("[data-vote]")) b.disabled=!a?.url||busy||!canReview(a);
   $("preview").hidden=!a?.url; $("empty").hidden=!!a?.url;
   if(a?.url) $("preview").src=a.url; else $("preview").removeAttribute("src");
-  const needsFiles=!!session&&!!a?.review_batch_id&&!localBatchFiles.has(a.review_batch_id)&&(!autoPreview(a)||a.failed||!localBridgeAllowed());
+  const waitingCloud=!!session&&!!a?.review_batch_id&&!cloudReady(a)&&!localBatchFiles.has(a.review_batch_id)&&!canUseBridge(a);
+  const needsFiles=!!session&&!!a?.review_batch_id&&!cloudReady(a)&&!localBatchFiles.has(a.review_batch_id)&&(!canUseBridge(a)||a.failed);
   $("emptyLoad").hidden=busy||(!needsFiles&&(!!session||!!a));
   $("emptyLoad").textContent=needsFiles?"手动连接原图（备用）":configured?"成员登录":"选择本地图片";
-  $("emptyTitle").textContent=needsFiles?(autoPreview(a)?"本地自动连接未成功":"选择远程交付的批次文件夹"):busy&&!a?"正在载入候选图像":a?(a.failed?"图片读取失败":"正在自动读取原始 PNG"):rows.length?(filter==="pending"?"审核完成":"当前筛选范围为空"):(session?"等待新候选同步":"进入图像审核");
-  $("emptyText").textContent=needsFiles?(autoPreview(a)?"请允许浏览器访问本地网络，检查同步桥是否运行，再刷新共享数据；也可选择本批次文件夹。":"仅在浏览器读取原始 PNG；审核决定共享保存。"):a?(a.failed?"请在 Access & Settings 中刷新共享数据。":""):rows.length?(filter==="pending"?"当前无待审核图片。新批次将自动加入队列。":"切换上方筛选范围。"):(session?"新候选到达后自动同步。":configured?"登录后自动载入共享图片；也可在设置中载入本地图。":"在设置中选择图片开始审核。");
+  $("emptyTitle").textContent=waitingCloud?"云端审核图尚未发布":needsFiles?"等待管理员发布审核图":busy&&!a?"正在载入候选图像":a?(a.failed?"图片读取失败":cloudReady(a)?"正在载入共享审核图":"正在载入本地原图"):rows.length?(filter==="pending"?"审核完成":"当前筛选范围为空"):(session?"等待新候选同步":"进入图像审核");
+  $("emptyText").textContent=needsFiles?"管理员发布后将自动载入；如已有本地批次文件夹，也可手动连接。":a?(a.failed?"请在 Access & Settings 中刷新共享数据。":""):rows.length?(filter==="pending"?"当前无待审核图片。新批次将自动加入队列。":"切换上方筛选范围。"):(session?"新候选到达后自动同步。":configured?"登录后自动载入共享图片；也可在设置中载入本地图。":"在设置中选择图片开始审核。");
   if(session&&a){
     const nearby=new Set(list.slice(Math.max(0,index-3),index+4).map(x=>x.id));
     for(const x of assets)if(x.url&&!nearby.has(x.id)){URL.revokeObjectURL(x.url);delete x.url;}
@@ -89,10 +99,15 @@ async function loadImage(a) {
     let blob;
     if(a.review_batch_id){
       const entry=localBatchFiles.get(a.review_batch_id)?.get(a.external_id);
-      if(entry){
+      if(cloudReady(a)){
+        const r=await fetch(config.url.replace(/\/$/,"")+"/storage/v1/object/authenticated/research-review-copies/"+a.project_id+"/"+a.id+".webp",{headers:{apikey:config.publishableKey,Authorization:"Bearer "+token},cache:"no-store",signal:AbortSignal.timeout(20000)});
+        if(!r.ok)throw Error("云端审核图读取失败 ("+r.status+")");
+        blob=await r.blob();
+        if(blob.type!=="image/webp"||blob.size!==Number(a.review_copy_bytes)||await hash(blob)!==a.review_copy_sha256)throw Error("云端审核图校验失败");
+      }else if(entry){
         if(entry.sha256!==a.preview_sha256||entry.file.size!==Number(a.preview_bytes))throw Error("本地图片与已登记批次不一致");
         blob=entry.file;
-      }else if(autoPreview(a)&&localBridgeAllowed()){
+      }else if(canUseBridge(a)){
         const r=await fetch(REVIEW_BRIDGE+"/preview/"+encodeURIComponent(a.external_id),{headers:{Authorization:"Bearer "+token},cache:"no-store",signal:AbortSignal.timeout(20000)});
         if(!r.ok)throw Error("本地预览暂不可用 ("+r.status+")");
         blob=await r.blob();
@@ -114,6 +129,58 @@ async function loadImage(a) {
 }
 function clearAssets(){imageEpoch++; for(const a of assets)if(a.url)URL.revokeObjectURL(a.url);assets=[];current=null;history=[];saved.clear();}
 async function hash(f){const raw=await crypto.subtle.digest("SHA-256",await f.arrayBuffer());return [...new Uint8Array(raw)].map(n=>n.toString(16).padStart(2,"0")).join("");}
+async function encodeReviewCopy(file){
+  const bitmap=await createImageBitmap(file);
+  try{
+    if(bitmap.width!==2560||bitmap.height!==960)throw Error("原图尺寸不符");
+    const canvas=document.createElement("canvas");canvas.width=1280;canvas.height=480;
+    const ctx=canvas.getContext("2d",{alpha:false});if(!ctx)throw Error("浏览器图像转换不可用");
+    ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality="high";
+    ctx.drawImage(bitmap,0,0,1280,480);
+    const copy=await new Promise((resolve,reject)=>canvas.toBlob(b=>b?resolve(b):reject(Error("WebP 转换失败")),"image/webp",0.86));
+    if(copy.type!=="image/webp"||copy.size>240000||!copy.size)throw Error("审核副本编码不符合限制");
+    return copy;
+  }finally{bitmap.close();}
+}
+async function publishReviewCopies(files){
+  if(!session||!hasOwnerRole()||cloudPublishBusy||busy)return;
+  const ownerSession=session,rows=assets.filter(a=>a.review_batch_id&&projectRoles.get(a.project_id)==="owner"&&!cloudReady(a));
+  if(!rows.length){message("所有审核图已发布。");return;}
+  const originals=new Map();
+  for(const f of files){if(/\.png$/i.test(f.name)){if(originals.has(f.name))throw Error("原图文件名重复，请选择单一 png 目录");originals.set(f.name,f);}}
+  const missing=rows.filter(a=>!originals.has(a.external_id+".png"));
+  if(missing.length){message("所选文件夹缺少 "+missing.length+" 张候选原图，请选择完整 png 目录。");return;}
+  if(!confirm("发布 "+rows.length+" 张私有审核副本（1280×480 WebP）。原始 PNG 不上传，已有审核决定不变。继续？"))return;
+  cloudPublishBusy=true;render();
+  let cursor=0,done=0,failed=0,fatal=false;const failures=[];
+  const origin=config.url.replace(/\/$/,"");
+  async function worker(){
+    while(cursor<rows.length&&!fatal&&session===ownerSession){
+      const a=rows[cursor++],f=originals.get(a.external_id+".png");
+      try{
+        if(f.size!==Number(a.preview_bytes)||await hash(f)!==a.preview_sha256)throw Error("原图 SHA-256 不一致");
+        const copy=await encodeReviewCopy(f),copyHash=await hash(copy);
+        const obj="/storage/v1/object/research-review-copies/"+a.project_id+"/"+a.id+".webp";
+        const headers={apikey:config.publishableKey,Authorization:"Bearer "+ownerSession.access_token};
+        const uploaded=await fetch(origin+obj,{method:"POST",headers:{...headers,"Content-Type":"image/webp","x-upsert":"false"},body:copy,signal:AbortSignal.timeout(45000)});
+        if(uploaded.status===401){fatal=true;throw Error("登录会话已过期，请重新登录后继续");}
+        if(!uploaded.ok&&![400,409].includes(uploaded.status))throw Error("上传失败 ("+uploaded.status+")");
+        // Read back the exact object even when a previous upload succeeded but metadata publication was interrupted.
+        const read=await fetch(origin+obj.replace("/object/","/object/authenticated/"),{headers,cache:"no-store",signal:AbortSignal.timeout(45000)});
+        if(!read.ok)throw Error("回读失败 ("+read.status+")");
+        const stored=await read.blob();
+        if(stored.size!==copy.size||await hash(stored)!==copyHash)throw Error("已存储副本与本地编码不一致，不覆盖");
+        await api("/rest/v1/rpc/workspace_publish_review_copy",{method:"POST",body:JSON.stringify({p_asset:a.id,p_original_sha256:a.preview_sha256,p_copy_sha256:copyHash,p_bytes:copy.size})});
+        if(a.url){URL.revokeObjectURL(a.url);delete a.url;}
+        a.review_copy_ready_at=new Date().toISOString();a.review_copy_sha256=copyHash;a.review_copy_bytes=copy.size;delete a.failed;
+        done++;
+      }catch(e){failed++;if(failures.length<8)failures.push(a.external_id+": "+e.message);}
+      $("cloudCopyStatus").textContent="发布 "+done+" / "+rows.length+" · 失败 "+failed+(fatal?" · 请重新登录后继续":"");
+    }
+  }
+  try{await Promise.all(Array.from({length:6},worker));}
+  finally{cloudPublishBusy=false;await loadAssets(true);message("本轮发布 "+done+" 张，失败 "+failed+" 张。"+(failures.length?failures.join("；"):"")+" 可再次选择相同目录续传。");render();}
+}
 const previewLayout=["left_source_on","right_source_on","left_passive","right_passive","left_gt_texture","right_gt_texture","left_gt_distance","right_gt_distance"];
 function checkBatchManifest(m){
   if(!m||m.schema!=="t2exture-preview-batch-v1"||!/^[A-Za-z0-9_-]{1,80}$/.test(m.batch_id||"")||
@@ -300,7 +367,7 @@ function updateMode(){
 }
 async function fetchAllAssets(){
   const rows=[],seen=new Set();let after=null;
-  const fields="id,project_id,external_id,preview_sha256,preview_bytes,review_batch_id,name,category,preview_path,status,reason,note,reviewed_at,revision";
+  const fields="id,project_id,external_id,preview_sha256,preview_bytes,review_batch_id,review_copy_sha256,review_copy_bytes,review_copy_ready_at,name,category,preview_path,status,reason,note,reviewed_at,revision";
   for(;;){
     const page=await api("/rest/v1/workspace_assets?select="+fields+"&order=id.asc&limit=500"+(after?"&id=gt."+encodeURIComponent(after):""));
     if(!Array.isArray(page))throw Error("候选清单读取失败");
@@ -322,7 +389,7 @@ async function loadAssets(preserve=false){
     if(session!==loginSession)return;
     if(preserve){
       const old=new Map(assets.map(a=>[a.id,a]));
-      assets=rows.map(r=>{const a=old.get(r.id);if(!a||a.preview_sha256!==r.preview_sha256||a.preview_bytes!==r.preview_bytes){if(a?.url)URL.revokeObjectURL(a.url);return r;}old.delete(r.id);Object.assign(a,r);return a;});
+      assets=rows.map(r=>{const a=old.get(r.id);if(!a||a.preview_sha256!==r.preview_sha256||a.preview_bytes!==r.preview_bytes||a.review_copy_sha256!==r.review_copy_sha256){if(a?.url)URL.revokeObjectURL(a.url);old.delete(r.id);return r;}old.delete(r.id);Object.assign(a,r);return a;});
       for(const a of old.values())if(a.url)URL.revokeObjectURL(a.url);
     }else{clearAssets();assets=rows;}
     projectRoles=new Map(roles.map(x=>[x.project_id,x.role]));reviewBatches=batches;
@@ -334,7 +401,8 @@ async function loadAssets(preserve=false){
   }catch(e){message(e.message);}finally{busy=false;render();}
 }
 async function pollReview(){
-  if(!session||reviewSyncBusy||!localBridgeAllowed())return;
+  if(!session||reviewSyncBusy||cloudPublishBusy)return;
+  if(!hasOwnerRole()||!localBridgeAllowed()){if(!busy)await loadAssets(true);return;}
   const loginSession=session;reviewSyncBusy=true;
   try{
     const response=await fetch(REVIEW_BRIDGE+"/sync",{method:"POST",headers:{Authorization:"Bearer "+loginSession.access_token},cache:"no-store",signal:AbortSignal.timeout(180000)});
@@ -344,7 +412,7 @@ async function pollReview(){
     if(session!==loginSession)return;
     reviewSyncStatus="原图已连接 "+result.available.length+" 张 · 审核结果已同步";
     const signature=result.signature;
-    if(!busy&&(signature!==reviewSyncSignature||result.added||result.row_count!==assets.length)){
+    if(!busy&&(signature!==reviewSyncSignature||result.added||result.row_count!==assets.length||assets.some(a=>a.review_batch_id&&!cloudReady(a)))){
       await loadAssets(true);
       if(session!==loginSession)return;
       reviewSyncSignature=signature;
@@ -405,7 +473,7 @@ async function activateAccount(e){
   finally{$("newPassword").value=$("confirmPassword").value="";$("activateAccount").disabled=false;}
 }
 async function logout(){
-  if(busy||chatBusy||importBusy){message("正在提交，请完成后退出。");return;}
+  if(busy||chatBusy||importBusy||cloudPublishBusy){message("正在提交，请完成后退出。");return;}
   try{await api("/auth/v1/logout",{method:"POST"});}catch{}
   session=null;clearAssets();projectRoles.clear();chatEpoch++;thread=null;threadList=[];chatRows=[];olderAvailable=false;lastThreadSignature="";$("messages").replaceChildren();$("threads").replaceChildren();$("threadTitle").textContent="Shared conversations";$("threadStatus").textContent="请登录以查看授权会话";$("sourceLink").hidden=$("historyImport").hidden=true;$("sourceLink").removeAttribute("href");$("message").value="";$("send").disabled=$("message").disabled=$("ask").disabled=true;$("zoomImage").removeAttribute("src");updateMode();render();renderThreadList();renderThreadMessages([],true);
 }
@@ -672,6 +740,8 @@ async function send(ask){
 $("load").onclick=()=>{if(!session&&!busy)$("files").click();};
 $("emptyLoad").onclick=()=>{if(!busy){if(session&&(selected()?.review_batch_id||selectedBatch()))$("batchFolder").click();else if(!session){if(configured)openLogin();else $("files").click();}}};
 $("attachBatch").onclick=()=>{if(session&&!busy)$("batchFolder").click();};
+$("cloudCopyLoad").onclick=()=>{if(session&&hasOwnerRole()&&!cloudPublishBusy&&!busy)$("cloudCopyFolder").click();};
+$("cloudCopyFolder").onchange=e=>{const files=[...e.target.files];e.target.value="";if(files.length)publishReviewCopies(files).catch(err=>message(err.message));};
 $("batchFolder").onchange=e=>{const files=[...e.target.files];e.target.value="";if(files.length)attachReviewBatch(files);};
 $("finalBatch").onclick=()=>exportBatch(true);
 $("reviewBatch").onchange=e=>{if(busy){e.target.value=activeBatch;return;}activeBatch=e.target.value;current=null;history=[];imageEpoch++;for(const a of assets){if(a.url){URL.revokeObjectURL(a.url);delete a.url;}a.loading=false;delete a.failed;}chooseInitialFilter();render();};

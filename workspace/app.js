@@ -19,41 +19,54 @@ function accountName(email) {
 const types = new Set(["image/png","image/jpeg","image/webp"]);
 let assets = [], current = null, history = [], saved = new Map(), filter = "pending", session = null, projectRoles = new Map(), view = "review", busy = false, imageEpoch = 0, chatEpoch = 0, thread = null, chatBusy = false;
 let inviteToken=null, activationSession=null, pollBusy=false, lastThreadSignature="", threadList=[], chatRows=[], olderAvailable=false, chatLoading=false, importBusy=false;
+let reviewBatches=[], activeBatch="legacy", localBatchFiles=new Map();
 const selected = () => assets.find(a=>a.id===current);
-const visible = () => assets.filter(a=>filter==="all" || a.status===filter || (filter==="pending"&&a.status==="hold"));
+const batchAssets = () => assets.filter(a=>(a.review_batch_id||"legacy")===activeBatch);
+const selectedBatch = () => reviewBatches.find(b=>b.id===activeBatch);
+const visible = () => batchAssets().filter(a=>filter==="all" || a.status===filter || (filter==="pending"&&a.status==="hold"));
 const message = text => { $("notice").textContent = text; };
 const validStatus = s => Object.hasOwn(states,s);
-const canReview = a => !session || ["owner","reviewer"].includes(projectRoles.get(a?.project_id));
+const canReview = a => !session || (!reviewBatches.find(b=>b.id===a?.review_batch_id)?.finalized_at&&["owner","reviewer"].includes(projectRoles.get(a?.project_id)));
 function label(text, cls) { const x=document.createElement("span"); x.textContent=text; if(cls)x.className=cls; return x; }
 function chooseInitialFilter(){
-  filter=assets.some(a=>a.status==="pending"||a.status==="hold")?"pending":assets.some(a=>a.status==="accepted")?"accepted":"all";
+  const rows=batchAssets();
+  filter=rows.some(a=>a.status==="pending"||a.status==="hold")?"pending":rows.some(a=>a.status==="accepted")?"accepted":"all";
   $("filter").value=filter;
+}
+function renderBatchSelector(){
+  const control=$("reviewBatch");control.replaceChildren();
+  const options=[{id:"legacy",batch_key:"历史候选"},...reviewBatches];
+  for(const b of options){const opt=document.createElement("option");opt.value=b.id;opt.textContent=b.batch_key+(b.finalized_at?" · 已完成":"");control.append(opt);}
+  control.value=activeBatch;control.hidden=!session||!reviewBatches.length;
 }
 function render() {
   const list = visible();
   if (!list.some(a=>a.id===current)) current=list[0]?.id || null;
-  const a=selected(), totals={pending:0,accepted:0,rejected:0,hold:0};
-  for (const row of assets) totals[row.status]++;
-  $("total").textContent=assets.length; $("pending").textContent=totals.pending+totals.hold;
+  const a=selected(), batch=selectedBatch(), rows=batchAssets(),totals={pending:0,accepted:0,rejected:0,hold:0};
+  for (const row of rows) totals[row.status]++;
+  $("total").textContent=rows.length; $("pending").textContent=totals.pending+totals.hold;
   $("accepted").textContent=totals.accepted; $("rejected").textContent=totals.rejected;
-  $("reviewedCount").textContent=(totals.accepted+totals.rejected)+" / "+assets.length;
-  $("progress").max=assets.length || 1; $("progress").value=totals.accepted+totals.rejected;
+  $("reviewedCount").textContent=(totals.accepted+totals.rejected)+" / "+rows.length;
+  $("progress").max=rows.length || 1; $("progress").value=totals.accepted+totals.rejected;
   $("assetName").textContent=a?.name || "尚未载入候选图像";
   $("assetMeta").textContent=a?.category || (a?"Preview figure":"PNG / JPEG / WebP");
   $("assetStatus").textContent=states[a?.status || "pending"]; $("assetStatus").dataset.status=a?.status || "pending";
   const index=list.findIndex(x=>x.id===current); $("position").textContent=(index+1)+" / "+list.length;
-  $("export").disabled=!assets.length;
+  $("export").disabled=!rows.length||busy;
+  $("finalBatch").disabled=!session||!batch||busy||projectRoles.get(batch.project_id)!=="owner"||totals.pending+totals.hold>0;
+  $("batchStatus").textContent=batch?batch.batch_key+" · "+rows.length+" 张 · "+(localBatchFiles.has(batch.id)?"本地原图已连接":"尚未连接本地原图")+(batch.finalized_at?" · 已冻结":""):"当前为历史候选图。";
   for(const b of document.querySelectorAll("[data-vote]")) b.disabled=!a?.url||busy||!canReview(a);
   $("preview").hidden=!a?.url; $("empty").hidden=!!a?.url;
   if(a?.url) $("preview").src=a.url; else $("preview").removeAttribute("src");
-  $("emptyLoad").hidden=!!session||!!a||busy;
-  $("emptyLoad").textContent=configured?"成员登录":"选择本地图片";
-  $("emptyTitle").textContent=busy&&!a?"正在载入候选图像":a?(a.failed?"图片读取失败":"正在载入预览图"):assets.length?(filter==="pending"?"审核完成":"当前筛选范围为空"):(session?"暂无授权候选图像":"进入图像审核");
-  $("emptyText").textContent=a?(a.failed?"请在 Access & Settings 中刷新共享数据。":""):assets.length?(filter==="pending"?"全部候选图像已审核。可切换到已选出查看结果。":"切换上方筛选范围。"):(session?"新批次导入后会在此显示。":configured?"登录后自动载入共享图片；也可在设置中载入本地图。":"在设置中选择图片开始审核。");
+  const needsFiles=!!session&&!!batch&&!localBatchFiles.has(batch.id)&&!!a;
+  $("emptyLoad").hidden=busy||(!needsFiles&&(!!session||!!a));
+  $("emptyLoad").textContent=needsFiles?"连接本地原图":configured?"成员登录":"选择本地图片";
+  $("emptyTitle").textContent=needsFiles?"选择远程交付的批次文件夹":busy&&!a?"正在载入候选图像":a?(a.failed?"图片读取失败":"正在载入预览图"):rows.length?(filter==="pending"?"审核完成":"当前筛选范围为空"):(session?"暂无授权候选图像":"进入图像审核");
+  $("emptyText").textContent=needsFiles?"仅在浏览器读取原始 PNG；审核决定共享保存。":a?(a.failed?"请在 Access & Settings 中重新连接批次或刷新。":""):rows.length?(filter==="pending"?"全部候选图像已审核。可在设置中导出回传结果。":"切换上方筛选范围。"):(session?"在 Access & Settings 中载入新批次。":configured?"登录后自动载入共享图片；也可在设置中载入本地图。":"在设置中选择图片开始审核。");
   if(session&&a){
     const nearby=new Set(list.slice(Math.max(0,index-3),index+4).map(x=>x.id));
     for(const x of assets)if(x.url&&!nearby.has(x.id)){URL.revokeObjectURL(x.url);delete x.url;}
-    if(!a.url&&!a.loading&&!a.failed)loadImage(a);
+    if(!needsFiles&&!a.url&&!a.loading&&!a.failed)loadImage(a);
     if(a.url)for(const x of list.slice(index+1,index+3))if(!x.url&&!x.loading&&!x.failed)loadImage(x);
   }
 }
@@ -69,10 +82,19 @@ async function api(path, options={}) {
 async function loadImage(a) {
   a.loading=true; const epoch=imageEpoch, token=session?.access_token;
   try {
-    const path=a.preview_path.split("/").map(encodeURIComponent).join("/");
-    const r=await fetch(config.url.replace(/\/$/,"")+"/storage/v1/object/authenticated/research-previews/"+path,{headers:{apikey:config.publishableKey,Authorization:"Bearer "+token},cache:"no-store"});
-    if(!r.ok)throw Error("预览图读取失败，请检查授权。");
-    const blob=await r.blob(); if(!types.has(blob.type))throw Error("图片格式不支持。");
+    let blob;
+    if(a.review_batch_id){
+      const entry=localBatchFiles.get(a.review_batch_id)?.get(a.external_id);
+      if(!entry)return;
+      if(entry.sha256!==a.preview_sha256||entry.file.size!==Number(a.preview_bytes))throw Error("本地图片与已登记批次不一致");
+      blob=entry.file;
+    }else{
+      const path=a.preview_path.split("/").map(encodeURIComponent).join("/");
+      const r=await fetch(config.url.replace(/\/$/,"")+"/storage/v1/object/authenticated/research-previews/"+path,{headers:{apikey:config.publishableKey,Authorization:"Bearer "+token},cache:"no-store"});
+      if(!r.ok)throw Error("预览图读取失败，请检查授权。");
+      blob=await r.blob();
+    }
+    if(!types.has(blob.type)&&!(a.review_batch_id&&blob.name?.endsWith(".png")))throw Error("图片格式不支持。");
     if(epoch!==imageEpoch || !session) return;
     const list=visible(),at=list.findIndex(x=>x.id===current);
     if(at<0||!list.slice(Math.max(0,at-3),at+4).some(x=>x.id===a.id))return;
@@ -81,6 +103,83 @@ async function loadImage(a) {
 }
 function clearAssets(){imageEpoch++; for(const a of assets)if(a.url)URL.revokeObjectURL(a.url);assets=[];current=null;history=[];saved.clear();}
 async function hash(f){const raw=await crypto.subtle.digest("SHA-256",await f.arrayBuffer());return [...new Uint8Array(raw)].map(n=>n.toString(16).padStart(2,"0")).join("");}
+const previewLayout=["left_source_on","right_source_on","left_passive","right_passive","left_gt_texture","right_gt_texture","left_gt_distance","right_gt_distance"];
+function checkBatchManifest(m){
+  if(!m||m.schema!=="t2exture-preview-batch-v1"||!/^[A-Za-z0-9_-]{1,80}$/.test(m.batch_id||"")||
+    !Number.isInteger(m.frame_index)||m.frame_index<0||JSON.stringify(m.image_size)!=="[2560,960]"||
+    JSON.stringify(m.layout)!==JSON.stringify(previewLayout)||!Array.isArray(m.records)||m.records.length<1||m.records.length>5000)throw Error("批次清单格式、尺寸或面板布局不符合协议");
+  const ids=new Set(),digests=new Set();
+  for(const r of m.records){
+    if(!r||!/^[A-Za-z0-9_-]{1,200}$/.test(r.scene_id||"")||r.filename!==r.scene_id+".png"||!/^[a-f0-9]{64}$/.test(r.sha256||"")||!Number.isInteger(r.bytes)||r.bytes<24||r.bytes>52428800)throw Error("无效场景记录");
+    if(ids.has(r.scene_id)||digests.has(r.sha256))throw Error("存在重复场景 ID 或完全相同的预览图");
+    ids.add(r.scene_id);digests.add(r.sha256);
+  }
+  return m;
+}
+async function checkPreviewDimensions(f){
+  const raw=new Uint8Array(await f.slice(0,24).arrayBuffer());
+  const sig=[137,80,78,71,13,10,26,10];
+  if(raw.length!==24||sig.some((n,i)=>n!==raw[i])||String.fromCharCode(...raw.slice(12,16))!=="IHDR")throw Error("不是有效 PNG: "+f.name);
+  const dv=new DataView(raw.buffer);
+  if(dv.getUint32(16)!==2560||dv.getUint32(20)!==960)throw Error("PNG 尺寸不是 2560×960: "+f.name);
+}
+async function verifyBatchFolder(files,onProgress=()=>{}){
+  const manifests=files.filter(f=>f.name==="preview_manifest.json");
+  if(manifests.length!==1)throw Error("请选择包含唯一 preview_manifest.json 的批次目录");
+  const manifestFile=manifests[0],rel=manifestFile.webkitRelativePath||manifestFile.name;
+  const root=rel.slice(0,rel.length-manifestFile.name.length);
+  if(manifestFile.size>4000000)throw Error("批次清单文件过大");
+  const manifest=checkBatchManifest(JSON.parse(await manifestFile.text())),sha256=await hash(manifestFile);
+  const images=new Map();
+  for(const f of files){
+    const path=f.webkitRelativePath||f.name;
+    if(path.startsWith(root+"previews/")&&/\.png$/i.test(f.name)){
+      if(path!==root+"previews/"+f.name||images.has(f.name))throw Error("预览目录中有嵌套或重复 PNG 文件");
+      images.set(f.name,f);
+    }
+  }
+  if(images.size!==manifest.records.length)throw Error("PNG 数量与批次清单不符");
+  const entries=new Map();
+  for(let i=0;i<manifest.records.length;i++){
+    const r=manifest.records[i],f=images.get(r.filename);
+    if(!f||f.size!==r.bytes)throw Error("文件缺失或大小变化: "+r.filename);
+    await checkPreviewDimensions(f);
+    if(await hash(f)!==r.sha256)throw Error("SHA-256 校验不一致: "+r.filename);
+    entries.set(r.scene_id,{file:f,sha256:r.sha256});
+    if(i%25===0||i+1===manifest.records.length)onProgress(i+1,manifest.records.length);
+  }
+  return {manifest,sha256,entries};
+}
+async function attachReviewBatch(files){
+  if(!session||busy)return;const loginSession=session;
+  busy=true;render();$("attachBatch").disabled=true;
+  let chosen=null;
+  try{
+    message("正在核验批次清单和本地 PNG…");
+    const batch=await verifyBatchFolder(files,(n,total)=>{message("原始 PNG 校验 "+n+" / "+total);$("batchStatus").textContent="原图校验 "+n+" / "+total;});
+    if(session!==loginSession)throw Error("登录状态已改变");
+    const projects=await api("/rest/v1/workspace_projects?select=id,name&name=eq."+encodeURIComponent("T²exture"));
+    if(projects.length!==1)throw Error("未找到唯一授权 T²exture 项目");
+    const project=projects[0];
+    const existing=await api("/rest/v1/workspace_review_batches?select=id,project_id,batch_key,manifest_sha256,candidate_count,frame_index,finalized_at&project_id=eq."+project.id+"&batch_key=eq."+encodeURIComponent(batch.manifest.batch_id));
+    if(existing.length>1)throw Error("批次标识冲突");
+    if(existing.length){
+      if(existing[0].manifest_sha256!==batch.sha256||existing[0].candidate_count!==batch.entries.size)throw Error("本地清单与服务器登记的批次不一致");
+      chosen=existing[0].id;
+    }else{
+      if(projectRoles.get(project.id)!=="owner")throw Error("新批次尚未登记，请管理员先载入同一批次");
+      if(!confirm("登记新批次 "+batch.manifest.batch_id+"（"+batch.entries.size+" 张原始 PNG）？仅上传清单与审核元数据，原图保留本地。"))return;
+      chosen=await api("/rest/v1/rpc/workspace_register_review_batch",{method:"POST",body:JSON.stringify({p_project:project.id,p_manifest:batch.manifest,p_sha256:batch.sha256})});
+      if(typeof chosen!=="string"||!/^[a-f0-9-]{36}$/.test(chosen))throw Error("批次登记未获确认");
+    }
+    localBatchFiles.set(chosen,batch.entries);activeBatch=chosen;
+  }catch(e){message("批次未连接："+e.message);}
+  finally{
+    busy=false;$("attachBatch").disabled=false;
+    if(chosen&&session===loginSession){await loadAssets();switchView("review");}
+    else render();
+  }
+}
 async function importImages(files){
   if(session||busy)return;
   busy=true;render();let count=0, errors=0;
@@ -113,10 +212,28 @@ async function importReview(file){
     history=[];chooseInitialFilter();render();message("导入 "+n+" 条审核记录，按图片 SHA-256 匹配；未载入的图片将在载入时恢复。");
   }catch(e){message("导入失败："+e.message);}
 }
-function exportReview(){
-  const data={schema:"research-review-v1",mode:session?"shared":"local",exported_at:new Date().toISOString(),assets:assets.map(({id,external_id,preview_sha256,name,category,status,reason,note,reviewed_at,revision,project_id})=>({id,external_id,preview_sha256,name,category,status,reason,note,reviewed_at,revision,project_id}))};
+function downloadJson(data,filename){
   const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
-  const a=document.createElement("a");a.href=url;a.download="review-"+new Date().toISOString().slice(0,10)+".json";a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  const a=document.createElement("a");a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+async function exportBatch(finalize=false){
+  const b=selectedBatch();if(!session||!b||busy)return;
+  if(finalize&&!confirm("确认本批次已全部审核？冻结后不得继续修改此批次，远程工作站将据此接收最终清单。"))return;
+  busy=true;render();
+  try{
+    const result=await api("/rest/v1/rpc/workspace_export_review_batch",{method:"POST",body:JSON.stringify({p_batch:b.id,p_finalize:finalize})});
+    if(!result||result.batch_id!==b.batch_key||result.manifest_sha256!==b.manifest_sha256)throw Error("回传清单校验失败");
+    if(finalize&&(!result.complete||!result.finalized_at))throw Error("服务器尚未冻结批次");
+    downloadJson(result,b.batch_key+(result.finalized_at?"-review-final.json":"-review-progress.json"));
+    if(result.finalized_at){b.finalized_at=result.finalized_at;renderBatchSelector();}
+    message("已导出 "+result.candidate_count+" 条场景决定 · "+(result.finalized_at?"已冻结，可回传远程工作站":"进度快照"));
+  }catch(e){message("导出失败："+e.message);}
+  finally{busy=false;render();}
+}
+function exportReview(){
+  if(session&&selectedBatch())return exportBatch(false);
+  const data={schema:"research-review-v1",mode:session?"shared":"local",exported_at:new Date().toISOString(),assets:batchAssets().map(({id,external_id,preview_sha256,name,category,status,reason,note,reviewed_at,revision,project_id})=>({id,external_id,preview_sha256,name,category,status,reason,note,reviewed_at,revision,project_id}))};
+  downloadJson(data,"review-"+new Date().toISOString().slice(0,10)+".json");
 }
 function move(delta){if(busy)return;const list=visible(),i=list.findIndex(x=>x.id===current);if(list[i+delta]){current=list[i+delta].id;render();}}
 async function vote(status){
@@ -166,11 +283,13 @@ function updateMode(){
   $("account").textContent=yes?accountName(session.user.email):"未登录";
   if(!yes){$("adminAccess").hidden=true;$("adminMembers").replaceChildren();}
   $("backend").textContent=yes?"已登录":configured?"已配置 · 待登录":"待配置";
+  $("batchTools").hidden=!yes;
+  if(!yes){reviewBatches=[];localBatchFiles.clear();activeBatch="legacy";renderBatchSelector();}
   message(yes?"授权模式 · 仅访问当前账号授权的项目与对话。":"本地模式 · 图片不会上传；审核后可导出 JSON。"+(configured?"共享模式需登录。":"正式共享后端尚未配置。"));
 }
 async function fetchAllAssets(){
   const rows=[],seen=new Set();let after=null;
-  const fields="id,project_id,external_id,preview_sha256,name,category,preview_path,status,reason,note,reviewed_at,revision";
+  const fields="id,project_id,external_id,preview_sha256,preview_bytes,review_batch_id,name,category,preview_path,status,reason,note,reviewed_at,revision";
   for(;;){
     const page=await api("/rest/v1/workspace_assets?select="+fields+"&order=id.asc&limit=500"+(after?"&id=gt."+encodeURIComponent(after):""));
     if(!Array.isArray(page))throw Error("候选清单读取失败");
@@ -184,11 +303,15 @@ async function fetchAllAssets(){
 async function loadAssets(){
   if(!session||busy)return;busy=true;render();
   try{
-    const [rows,roles]=await Promise.all([
+    const [rows,roles,batches]=await Promise.all([
       fetchAllAssets(),
-      api("/rest/v1/workspace_members?select=project_id,role&user_id=eq."+encodeURIComponent(session.user.id))
+      api("/rest/v1/workspace_members?select=project_id,role&user_id=eq."+encodeURIComponent(session.user.id)),
+      api("/rest/v1/workspace_review_batches?select=id,project_id,batch_key,manifest_sha256,candidate_count,frame_index,finalized_at&order=created_at.desc")
     ]);
-    clearAssets();assets=rows;projectRoles=new Map(roles.map(x=>[x.project_id,x.role]));chooseInitialFilter();message("已读取 "+rows.length+" 个授权候选。");
+    clearAssets();assets=rows;projectRoles=new Map(roles.map(x=>[x.project_id,x.role]));reviewBatches=batches;
+    if(activeBatch==="legacy"||!reviewBatches.some(b=>b.id===activeBatch))activeBatch=reviewBatches.find(b=>!b.finalized_at&&rows.some(a=>a.review_batch_id===b.id&&["pending","hold"].includes(a.status)))?.id||reviewBatches[0]?.id||"legacy";
+    for(const id of localBatchFiles.keys())if(!reviewBatches.some(b=>b.id===id))localBatchFiles.delete(id);
+    renderBatchSelector();chooseInitialFilter();message("已读取 "+rows.length+" 个授权候选。");
   }catch(e){message(e.message);}finally{busy=false;render();}
 }
 async function login(e){
@@ -499,7 +622,11 @@ async function send(ask){
   finally{chatBusy=false;if(thread?.id===t.id)await openThread(t);}
 }
 $("load").onclick=()=>{if(!session&&!busy)$("files").click();};
-$("emptyLoad").onclick=()=>{if(!session&&!busy){if(configured)openLogin();else $("files").click();}};
+$("emptyLoad").onclick=()=>{if(!busy){if(session&&selectedBatch())$("batchFolder").click();else if(!session){if(configured)openLogin();else $("files").click();}}};
+$("attachBatch").onclick=()=>{if(session&&!busy)$("batchFolder").click();};
+$("batchFolder").onchange=e=>{const files=[...e.target.files];e.target.value="";if(files.length)attachReviewBatch(files);};
+$("finalBatch").onclick=()=>exportBatch(true);
+$("reviewBatch").onchange=e=>{if(busy){e.target.value=activeBatch;return;}activeBatch=e.target.value;current=null;history=[];imageEpoch++;for(const a of assets){if(a.url){URL.revokeObjectURL(a.url);delete a.url;}a.loading=false;delete a.failed;}chooseInitialFilter();render();};
 $("files").onchange=e=>{const files=[...e.target.files];e.target.value="";importImages(files);};
 $("restore").onclick=()=>{if(!session&&!busy)$("reviewFile").click();};
 $("reviewFile").onchange=e=>{const f=e.target.files[0];e.target.value="";if(f)importReview(f);};

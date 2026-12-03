@@ -8,6 +8,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' https://*.supabase.co; object-src 'none'; base-uri 'none'; form-action 'none'; worker-src 'none'">
 <title>Research Workspace — Dataset Review</title>
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="workspace-v2.css">
 <script defer src="config.js"></script>
 <script defer src="app.js"></script>
 </head>
@@ -27,38 +28,48 @@
   <header class="top"><div><div class="eyebrow">RESEARCH / T²EXTURE</div><h1 id="title">Dataset Review</h1></div><div class="toolbar"><span class="pill" id="mode">LOCAL PREVIEW</span><button id="login" class="btn">成员登录</button><button id="logout" class="btn" hidden>退出登录</button></div></header>
   <div id="notice" class="notice" role="status">本地模式 · 图片不会上传；审核后可导出 JSON。正式共享后端尚未配置。</div>
   <section id="review-view">
-    <div class="section-head"><div><h2>Preview figures</h2><p>集中检查候选资产、辐射纹理与双目几何预览。</p></div><div class="toolbar"><button id="load" class="btn primary">＋ 载入预览图</button><button id="restore" class="btn">导入审核记录</button><button id="export" class="btn" disabled>导出 JSON</button><button id="refresh" class="btn" hidden>刷新</button></div></div>
-    <input type="file" id="files" multiple accept="image/png,image/jpeg,image/webp" hidden><input type="file" id="reviewFile" accept=".json,application/json" hidden>
-    <div class="metrics"><div class="metric"><span>全部 · TOTAL</span><strong id="total">0</strong></div><div class="metric"><span>待审 · PENDING</span><strong id="pending">0</strong></div><div class="metric good"><span>已选 · ACCEPTED</span><strong id="accepted">0</strong></div><div class="metric bad"><span>排除 · REJECTED</span><strong id="rejected">0</strong></div></div>
-    <progress id="progress" value="0" max="1" aria-label="审核进度"></progress>
-    <div class="review-grid">
-      <article class="panel figure-panel">
-        <header class="panel-header"><div class="truncate"><div class="eyebrow">CANDIDATE PREVIEW</div><h3 id="assetName">尚未载入候选图像</h3><small id="assetMeta">PNG / JPEG / WebP</small></div><span class="status-chip" id="assetStatus">待审核</span></header>
-        <div class="figure" id="figure"><div id="empty" class="empty"><svg width="62" height="62" viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect x="7" y="9" width="50" height="46" rx="7" stroke="currentColor" stroke-width="2"/><circle cx="23" cy="23" r="5" stroke="currentColor" stroke-width="2"/><path d="M8 45l15-14 10 10 9-12 15 18" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><h3>Review starts here.</h3><p>选择一批 Preview Figures，使用数字键快速筛选。原图保持不变。</p><button class="btn primary" id="emptyLoad">选择图片</button></div><img id="preview" alt="当前候选图像" hidden></div>
-        <footer class="panel-footer"><span id="position">0 / 0</span><div class="toolbar"><button id="prev" class="btn" disabled>←</button><button id="next" class="btn" disabled>→</button><button id="zoom" class="btn" disabled>放大 <kbd>Space</kbd></button></div></footer>
-      </article>
-      <aside class="review-side">
-        <article class="panel"><header class="panel-header"><div><div class="eyebrow">REVIEW ACTIONS</div><h3>审核决定</h3></div></header><div class="panel-body stack">
-          <label for="reason">原因</label><select id="reason" disabled><option value="">选择原因（可选）</option><option>类别重复</option><option>同款或近似资产</option><option>几何或纹理质量</option><option>辐射或距离异常</option><option>其他</option></select>
-          <label for="note">备注</label><textarea id="note" rows="3" maxlength="3000" placeholder="具体判断、重复原因或改进建议…" disabled></textarea>
-          <button data-vote="accepted" class="vote accept" disabled>选出 Accept <kbd>1</kbd></button>
-          <button data-vote="rejected" class="vote reject" disabled>筛掉 Reject <kbd>2</kbd></button>
-          <button data-vote="hold" class="vote" disabled>待讨论 Hold <kbd>3</kbd></button>
-          <button id="undo" class="btn undo" disabled>撤销上一决定 <kbd>Z</kbd></button>
-          <p class="hint">审核后自动跳至下一张；方向键切换，空格放大。输入备注时快捷键停用。</p>
-        </div></article>
-        <article class="panel queue-panel"><header class="panel-header"><h3>审核队列</h3><select id="filter" aria-label="筛选审核状态"><option value="all">全部</option><option value="pending">待审核</option><option value="accepted">已选出</option><option value="rejected">已筛掉</option><option value="hold">待讨论</option></select></header><div id="queue" class="queue"></div></article>
-      </aside>
+    <div class="review-focus">
+      <header class="review-summary">
+        <div class="review-count"><strong id="reviewedCount">0 / 0</strong><span>已审核</span></div>
+        <div class="review-totals"><span class="count-accept"><i></i><strong id="accepted">0</strong> Accepted</span><span class="count-reject"><i></i><strong id="rejected">0</strong> Rejected</span><span><strong id="pending">0</strong> Pending</span><span hidden id="total">0</span></div>
+        <select id="filter" aria-label="选择审核范围"><option value="pending">待审核</option><option value="accepted">已选出</option><option value="rejected">已排除</option><option value="all">全部</option></select>
+      </header>
+      <progress id="progress" value="0" max="1" aria-label="审核进度"></progress>
+      <div class="review-caption"><div class="truncate"><h3 id="assetName">尚未载入候选图像</h3><small id="assetMeta">Preview figure</small></div><div class="review-position"><span id="assetStatus" class="status-chip">待审核</span><span id="position">0 / 0</span></div></div>
+      <div class="focus-figure" id="figure">
+        <div id="empty" class="empty"><svg width="46" height="46" viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect x="7" y="9" width="50" height="46" rx="7" stroke="currentColor" stroke-width="2"/><circle cx="23" cy="23" r="5" stroke="currentColor" stroke-width="2"/><path d="M8 45l15-14 10 10 9-12 15 18" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><h3 id="emptyTitle">进入图像审核</h3><p id="emptyText">登录后自动加载共享图片。</p><button class="btn primary" id="emptyLoad">成员登录</button></div>
+        <img id="preview" alt="当前候选图像" hidden>
+      </div>
+      <div class="review-decision" aria-label="审核操作">
+        <button data-vote="accepted" class="decision accept" disabled><span class="decision-icon" aria-hidden="true">✓</span><span>Accept</span><kbd>1</kbd></button>
+        <button data-vote="rejected" class="decision reject" disabled><span class="decision-icon" aria-hidden="true">×</span><span>Reject</span><kbd>2</kbd></button>
+      </div>
+      <p class="review-hint">自动下一张 · ← → 切换 · Space 放大 · Z 撤销</p>
     </div>
   </section>
   <section id="chat-view" hidden>
-    <div class="section-head"><div><h2>Shared conversations</h2><p>仅显示独立授权的研究会话；不读取个人 ChatGPT 历史。</p></div><button id="chatRefresh" class="btn" disabled>刷新对话</button></div>
-    <div class="chat-grid"><article class="panel"><header class="panel-header"><h3>授权会话</h3></header><div id="threads" class="queue"><p class="hint inset">尚未连接共享后端。</p></div></article><article class="panel"><header class="panel-header"><h3 id="threadTitle">选择会话</h3><span class="pill">独立授权</span></header><div id="messages" class="messages"><p class="hint">登录后可以查看被授权的对话。</p></div><form id="composer" class="panel-body stack"><textarea id="message" maxlength="8000" rows="3" disabled placeholder="输入共享消息"></textarea><div class="toolbar align-end"><button type="submit" id="send" class="btn primary" disabled>发送消息</button><button type="button" id="ask" class="btn" disabled title="AI 接口尚未部署">请求 AI（待启用）</button></div></form></article></div>
+    <div class="conversation-layout">
+      <aside class="conversation-sidebar" aria-label="共享会话">
+        <div class="conversation-sidebar-head"><h2>Chats</h2><button id="chatRefresh" class="chat-icon-btn" title="刷新会话" aria-label="刷新会话" disabled>↻</button></div>
+        <label class="chat-search"><span aria-hidden="true">⌕</span><input id="threadSearch" type="search" placeholder="搜索会话" aria-label="搜索会话"></label>
+        <div class="conversation-group">SHARED RESEARCH</div>
+        <div id="threads" class="thread-list"><p class="hint inset">登录后查看授权会话。</p></div>
+        <div class="conversation-sidebar-foot"><strong>Private workspace</strong><p>独立授权 · 仅成员可见</p></div>
+      </aside>
+      <article class="conversation-main">
+        <header class="conversation-header"><div class="truncate"><h2 id="threadTitle">Shared conversations</h2><p id="threadStatus">选择左侧研究对话</p></div><div class="toolbar"><a id="sourceLink" href="#" target="_blank" rel="noopener noreferrer" class="btn" hidden>原始对话 ↗</a><button id="historyImport" class="btn" hidden>导入历史</button></div></header>
+        <div class="conversation-scroll" id="messages"><div class="conversation-empty"><h2>Research conversations</h2><p>登录后选择一个共享对话，查看历史并继续讨论。</p></div></div>
+        <div class="composer-wrap"><form id="composer" class="chat-composer"><textarea id="message" maxlength="8000" rows="2" disabled placeholder="输入共享消息…"></textarea><div class="composer-bottom"><span id="composeHint">共享消息将保存在本网站</span><button type="button" id="ask" class="btn" hidden disabled>请求 AI</button><button type="submit" id="send" class="send-round" aria-label="发送消息" title="发送消息（Enter）" disabled>↑</button></div></form><p class="composer-caption">Enter 发送 · Shift + Enter 换行 · 仅同步网站内消息</p></div>
+      </article>
+    </div>
+    <input type="file" id="historyFile" accept=".json,application/json" hidden>
   </section>
   <section id="access-view" hidden>
     <div class="section-head"><div><h2>Access & settings</h2><p>成员账号、项目与对话访问范围。</p></div></div>
     <div class="settings-grid"><article class="panel"><header class="panel-header"><h3>账户</h3></header><div class="panel-body stack"><strong id="account">未登录</strong><p class="hint">使用管理员创建的独立用户名和密码。请勿使用 ChatGPT 密码。</p><button id="accessLogin" class="btn">成员登录</button></div></article><article class="panel"><header class="panel-header"><h3>权限策略</h3></header><div class="panel-body stack"><p>项目成员：独立的查看、审核和管理员权限。</p><p>对话成员：逐会话授权，仅查看或允许交互。</p><p class="hint">后端以数据库行级访问控制验证，未授权成员不能读取图像和消息。</p></div></article><article class="panel"><header class="panel-header"><h3>部署状态</h3></header><dl class="panel-body status-list"><dt>前端与本地审核</dt><dd>可用</dd><dt>认证与私有存储</dt><dd id="backend">待配置</dd><dt>共享 AI</dt><dd>待部署</dd></dl></article></div>
     <article id="adminAccess" class="panel" hidden><header class="panel-header"><div><h3>Member permissions</h3><p class="hint">项目审核与对话写入分别授权。</p></div><span class="pill">Owner only</span></header><div class="panel-body stack"><label for="adminProject">科研项目</label><select id="adminProject"></select><label for="adminThread">共享对话</label><select id="adminThread"></select><div id="adminMembers" class="stack"></div><p id="adminStatus" class="hint" role="status"></p></div></article>
+    <article class="panel review-tools"><header class="panel-header"><h3>数据管理</h3></header><div class="panel-body"><div class="toolbar"><button id="load" class="btn">本地载入预览图</button><button id="restore" class="btn">导入审核记录</button><button id="export" class="btn" disabled>导出审核 JSON</button><button id="refresh" class="btn" hidden>刷新共享数据</button></div><p class="hint">筛选页面只保留核心审核操作。数据导入、导出和刷新在此处管理。</p></div></article>
+    <input type="file" id="files" multiple accept="image/png,image/jpeg,image/webp" hidden><input type="file" id="reviewFile" accept=".json,application/json" hidden>
   </section>
   <footer class="footer">Research Workspace<span>Private data belongs in an authorized backend.</span></footer>
 </main>

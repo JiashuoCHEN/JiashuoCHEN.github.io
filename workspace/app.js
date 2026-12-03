@@ -4,9 +4,8 @@ const states = {pending:"待审核",accepted:"已选出",rejected:"已筛掉",ho
 const reasons = ["类别重复","同款或近似资产","几何或纹理质量","辐射或距离异常","其他"];
 const config = window.RESEARCH_CONFIG || {};
 const configured = /^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(config.url || "") && /^sb_publishable_/.test(config.publishableKey || "");
-// Auth uses a synthetic internal email identifier; users enter only a username.
-// This suffix is reserved for non-deliverable account aliases, not email recovery.
-const accountSuffix = "@workspace.example.com";
+// Auth uses verified institutional email addresses; users enter only a username.
+const accountSuffix = "@westlake.edu.cn";
 function accountEmail(value) {
   const name = String(value).trim().toLowerCase();
   if (!/^[a-z0-9][a-z0-9_-]{2,31}$/.test(name)) throw Error("用户名格式无效");

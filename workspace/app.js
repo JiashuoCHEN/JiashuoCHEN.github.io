@@ -4,6 +4,18 @@ const states = {pending:"待审核",accepted:"已选出",rejected:"已筛掉",ho
 const reasons = ["类别重复","同款或近似资产","几何或纹理质量","辐射或距离异常","其他"];
 const config = window.RESEARCH_CONFIG || {};
 const configured = /^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(config.url || "") && /^sb_publishable_/.test(config.publishableKey || "");
+// Auth uses a synthetic internal email identifier; users enter only a username.
+// This suffix is reserved for non-deliverable account aliases, not email recovery.
+const accountSuffix = "@workspace.example.com";
+function accountEmail(value) {
+  const name = String(value).trim().toLowerCase();
+  if (!/^[a-z0-9][a-z0-9_-]{2,31}$/.test(name)) throw Error("用户名格式无效");
+  return name + accountSuffix;
+}
+function accountName(email) {
+  const value = String(email || "");
+  return value.endsWith(accountSuffix) ? value.slice(0, -accountSuffix.length) : value;
+}
 const types = new Set(["image/png","image/jpeg","image/webp"]);
 let assets = [], current = null, history = [], saved = new Map(), filter = "all", session = null, projectRoles = new Map(), view = "review", busy = false, imageEpoch = 0, chatEpoch = 0, thread = null, chatBusy = false;
 const selected = () => assets.find(a=>a.id===current);
@@ -128,7 +140,7 @@ function updateMode(){
   $("login").hidden=$("accessLogin").hidden=yes;$("logout").hidden=!yes;
   $("load").hidden=$("restore").hidden=$("emptyLoad").hidden=yes;$("refresh").hidden=!yes;
   $("chatRefresh").disabled=!yes;$("mode").textContent=yes?"AUTHORIZED":"LOCAL PREVIEW";
-  $("account").textContent=yes?session.user.email:"未登录";
+  $("account").textContent=yes?accountName(session.user.email):"未登录";
   $("backend").textContent=yes?"已登录":configured?"已配置 · 待登录":"待配置";
   message(yes?"授权模式 · 仅访问当前账号授权的项目与对话。":"本地模式 · 图片不会上传；审核后可导出 JSON。"+(configured?"共享模式需登录。":"正式共享后端尚未配置。"));
 }
@@ -147,7 +159,7 @@ async function login(e){
   if(assets.length&&!confirm("登录将清空当前本地审核队列，请先导出审核记录。继续吗？"))return;
   $("submitLogin").disabled=true;
   try{
-    const s=await api("/auth/v1/token?grant_type=password",{method:"POST",body:JSON.stringify({email:$("email").value.trim(),password:$("password").value})});
+    const s=await api("/auth/v1/token?grant_type=password",{method:"POST",body:JSON.stringify({email:accountEmail($("username").value),password:$("password").value})});
     if(!s?.access_token||!s.user?.id)throw Error("未获取有效登录会话");
     session=s;clearAssets();$("password").value="";$("loginDialog").close();updateMode();await loadAssets();if(view==="chat")await loadThreads();
   }catch(e){$("loginError").textContent=e.message+"。请联系管理员检查账户。";}finally{$("password").value="";$("submitLogin").disabled=false;}
@@ -218,6 +230,6 @@ document.addEventListener("keydown",e=>{
 });
 $("login").onclick=$("accessLogin").onclick=openLogin;$("loginForm").onsubmit=login;$("logout").onclick=logout;$("refresh").onclick=loadAssets;
 $("chatRefresh").onclick=loadThreads;$("composer").onsubmit=e=>{e.preventDefault();send(false);};$("ask").onclick=()=>send(true);
-if(configured){for(const id of ["email","password","submitLogin"])$(id).disabled=false;$("loginHint").textContent="请使用管理员创建的网站独立账户。";}
+if(configured){for(const id of ["username","password","submitLogin"])$(id).disabled=false;$("loginHint").textContent="请使用管理员创建的网站独立用户名和密码。";}
 updateMode();render();
 

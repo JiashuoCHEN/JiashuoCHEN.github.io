@@ -4,10 +4,11 @@ const states = {pending:"待审核",accepted:"已选出",rejected:"已筛掉",ho
 const reasons = ["类别重复","同款或近似资产","几何或纹理质量","辐射或距离异常","其他"];
 const config = window.RESEARCH_CONFIG || {};
 const configured = /^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(config.url || "") && /^sb_publishable_/.test(config.publishableKey || "");
-// Auth uses verified institutional email addresses; users enter only a username.
+// Institutional usernames or complete email addresses; the server authorizes exact identities.
 const accountSuffix = "@westlake.edu.cn";
 function accountEmail(value) {
   const name = String(value).trim().toLowerCase();
+  if (/^[a-z0-9][a-z0-9._+-]{0,63}@(westlake\.edu\.cn|gmail\.com)$/.test(name)) return name;
   if (!/^[a-z0-9][a-z0-9_-]{2,31}$/.test(name)) throw Error("用户名格式无效");
   return name + accountSuffix;
 }
@@ -201,7 +202,7 @@ async function activateAccount(e){
   try{
     if(!activationSession){
       const v=await api("/auth/v1/verify",{method:"POST",body:JSON.stringify({token_hash:inviteToken,type:"invite"})});
-      if(!v?.access_token||!v?.user?.email?.endsWith(accountSuffix))throw Error("邀请无效或账号不匹配");
+      if(!v?.access_token||!v?.user?.email||accountEmail(v.user.email)!==v.user.email.toLowerCase())throw Error("邀请无效或账号不匹配");
       activationSession=v;inviteToken=null;
     }
     await api("/auth/v1/user",{method:"PUT",headers:{Authorization:"Bearer "+activationSession.access_token},body:JSON.stringify({password})});
@@ -369,7 +370,7 @@ $("login").onclick=$("accessLogin").onclick=openLogin;$("loginForm").onsubmit=lo
 $("chatRefresh").onclick=loadThreads;$("composer").onsubmit=e=>{e.preventDefault();send(false);};$("ask").onclick=()=>send(true);
 $("activationForm").onsubmit=activateAccount;
 $("adminProject").onchange=$("adminThread").onchange=loadAdminMembers;
-if(configured){for(const id of ["username","password","submitLogin"])$(id).disabled=false;$("loginHint").textContent="请使用管理员创建的网站独立用户名和密码。";}
+if(configured){for(const id of ["username","password","submitLogin"])$(id).disabled=false;$("loginHint").textContent="请输入已授权的完整邮箱，西湖大学账号也可输入邮箱前缀。";}
 updateMode();render();
 checkActivationLink();
 if(typeof window.setInterval==="function")window.setInterval(pollThread,8000);

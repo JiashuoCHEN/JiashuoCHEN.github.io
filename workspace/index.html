@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="workspace-v2.css">
 <script defer src="config.js"></script>
 <script defer src="pair-publisher.js?v=20261203-1"></script>
-<script defer src="app.js?v=20261203-pair-review-1"></script>
+<script defer src="app.js?v=20261219-passive-pairs"></script>
 </head>
 <body>
 <aside class="sidebar">
@@ -22,7 +22,7 @@
     <button data-view="chat" class="nav"><span>▤</span>Conversations</button>
     <button data-view="access" class="nav"><span>⚙</span>Access & Settings</button>
   </nav>
-  <div class="side-project"><div class="nav-group">PROJECT</div><strong>T²exture</strong><small>Stereo LWIR dataset</small></div>
+  <div class="side-project"><div class="nav-group">PROJECT</div><strong>T²exture</strong><small>LWIR dataset review</small></div>
   <div class="side-bottom"><a href="/">← Academic homepage</a><small>Research Workspace · v0.1</small></div>
 </aside>
 <main>
@@ -33,10 +33,11 @@
       <header class="review-summary">
         <div class="review-count"><strong id="reviewedCount">0 / 0</strong><span>已审核</span></div>
         <div class="review-totals"><span class="count-accept"><i></i><strong id="accepted">0</strong> Accepted</span><span class="count-reject"><i></i><strong id="rejected">0</strong> Rejected</span><span><strong id="pending">0</strong> Pending</span><span hidden id="total">0</span></div>
-        <div class="toolbar"><select id="reviewBatch" aria-label="审核批次" hidden></select><select id="filter" aria-label="选择审核范围"><option value="pending">待审核</option><option value="accepted">已选出</option><option value="rejected">已排除</option><option value="all">全部</option></select></div>
+        <div class="toolbar"><select id="reviewBatch" aria-label="选择项目或审核批次" hidden></select><select id="pairSource" aria-label="选择素材来源" hidden></select><select id="filter" aria-label="选择审核范围"><option value="pending">待审核</option><option value="accepted">已选出</option><option value="rejected">已排除</option><option value="all">全部</option></select></div>
       </header>
       <progress id="progress" value="0" max="1" aria-label="审核进度"></progress>
       <div class="review-caption"><div class="truncate"><h3 id="assetName">尚未载入候选图像</h3><small id="assetMeta">Preview figure</small></div><div class="review-position"><span id="assetStatus" class="status-chip">待审核</span><span id="position">0 / 0</span></div></div>
+      <p class="hint" id="pairHint" hidden>左图 Passive 为关灯图，右图 Texture 为开灯减关灯后取非负值。每张图独立拉伸，仅供筛选，亮度不能跨图比较。均匀表面的 Passive 可能没有明显纹理。</p>
       <div class="focus-figure" id="figure">
         <div id="empty" class="empty"><svg width="46" height="46" viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect x="7" y="9" width="50" height="46" rx="7" stroke="currentColor" stroke-width="2"/><circle cx="23" cy="23" r="5" stroke="currentColor" stroke-width="2"/><path d="M8 45l15-14 10 10 9-12 15 18" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><h3 id="emptyTitle">进入图像审核</h3><p id="emptyText">登录后自动加载共享图片。</p><button class="btn primary" id="emptyLoad">成员登录</button></div>
         <img id="preview" alt="当前候选图像" hidden>

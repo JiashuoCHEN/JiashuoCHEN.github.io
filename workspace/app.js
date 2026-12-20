@@ -4,6 +4,8 @@ const states = {pending:"待审核",accepted:"已选出",rejected:"已筛掉",ho
 const reasons = ["类别重复","同款或近似资产","几何或纹理质量","辐射或距离异常","其他"];
 const config = window.RESEARCH_CONFIG || {};
 const configured = /^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(config.url || "") && /^sb_publishable_/.test(config.publishableKey || "");
+const realProjectId="fa4076e6-ecaa-41dc-be04-830b8011bdbd";
+let realReview=null,realRoles=new Map();
 // Institutional usernames or complete email addresses; the server authorizes exact identities.
 const accountSuffix = "@westlake.edu.cn";
 function accountEmail(value) {
@@ -665,10 +667,11 @@ async function assetPages(where="",lower="",upper=""){
   return rows;
 }
 async function fetchAllAssets(parallel=false){
-  if(!parallel)return sortAssets(await assetPages());
+  const where="&project_id=neq."+realProjectId;
+  if(!parallel)return sortAssets(await assetPages(where));
   // Disjoint UUID ranges keep keyset pagination stable while uploads continue.
   const bounds=["",...["4","8","c"].map(c=>c+"0000000-0000-0000-0000-000000000000"),""];
-  const parts=await Promise.all(bounds.slice(1).map((end,i)=>assetPages("",bounds[i],end)));
+  const parts=await Promise.all(bounds.slice(1).map((end,i)=>assetPages(where,bounds[i],end)));
   return sortAssets(parts.flat());
 }
 async function firstTipPage(){
@@ -751,6 +754,7 @@ async function loadAssets(preserve=false){
   if(session===loginSession)void flushReviewQueue();
 }
 async function pollReview(){
+  if(view==="real")return;
   if(!session||reviewSyncBusy||cloudPublishBusy)return;
   if(pairMode()){
     if(!busy&&!document.hidden&&Date.now()-lastPairPoll>=60000)await loadAssets(true);
@@ -792,7 +796,9 @@ async function login(e){
   try{
     const s=await api("/auth/v1/token?grant_type=password",{method:"POST",body:JSON.stringify({email:accountEmail($("username").value),password:$("password").value})});
     if(!s?.access_token||!s.user?.id)throw Error("未获取有效登录会话");
-session=s;clearAssets();$("password").value="";$("loginDialog").close();updateMode();await loadAssets();void pollReview();if(view==="chat")await loadThreads();if(view==="access")await loadAdmin();
+    session=s;clearAssets();$("password").value="";$("loginDialog").close();updateMode();
+    if(view==="real"){await openReal();return;}
+    await loadAssets();void pollReview();if(view==="chat")await loadThreads();if(view==="access")await loadAdmin();
   }catch(e){$("loginError").textContent=e.message+"。请联系管理员检查账户。";}finally{$("password").value="";$("submitLogin").disabled=false;}
 }
 function checkActivationLink(){
@@ -829,16 +835,51 @@ async function activateAccount(e){
 }
 async function logout(){
   if(busy||chatBusy||importBusy){message("正在提交，请完成后退出。");return;}
+  if(realReview?.dirty()&&!confirm("此段 Real 录像还有未保存的编辑。仍要退出？"))return;
   restoreReviewQueue();
   if((queuedReviews.size||queueConflicts.size)&&!confirm("有审核记录尚待同步或核对。退出后它们会保存在此浏览器中，重新登录同一账号可继续同步。确认退出？"))return;
   try{await api("/auth/v1/logout?scope=local",{method:"POST",signal:AbortSignal.timeout(5000)});}catch{}
+  realRoles.clear();realReview?.reset();
   assetRefreshBusy=false;lastFullLoad=0;
   session=null;clearAssets();projectRoles.clear();chatEpoch++;thread=null;threadList=[];chatRows=[];olderAvailable=false;lastThreadSignature="";$("messages").replaceChildren();$("threads").replaceChildren();$("threadTitle").textContent="Shared conversations";$("threadStatus").textContent="请登录以查看授权会话";$("sourceLink").hidden=$("historyImport").hidden=true;$("sourceLink").removeAttribute("href");$("message").value="";$("send").disabled=$("message").disabled=$("ask").disabled=true;$("zoomImage").removeAttribute("src");updateMode();render();renderThreadList();renderThreadMessages([],true);
 }
+async function openReal(){
+  if(typeof RealReview==="undefined"||!$("real-view"))return;
+  if(!realReview)realReview=RealReview.attach({
+    root:$("real-view"),projectId:realProjectId,api,
+    storage:async path=>{
+      const active=session;
+      if(!active)throw Error("请先登录");
+      const r=await fetch(config.url.replace(/\/$/,"")+"/storage/v1/object/authenticated/research-review-packs/"+path,{headers:{apikey:config.publishableKey,Authorization:"Bearer "+active.access_token},cache:"no-store",signal:AbortSignal.timeout(25000)});
+      if(!r.ok||active!==session)throw Error("无法读取私有预览 ("+r.status+")");
+      return r.arrayBuffer();
+    },
+    canEdit:id=>["owner","reviewer"].includes(realRoles.get(id))
+  });
+  if(session){
+    const active=session;
+    try{
+      const roles=await api("/rest/v1/workspace_members?select=project_id,role&project_id=eq."+realProjectId+"&user_id=eq."+encodeURIComponent(active.user.id));
+      if(active===session)realRoles=new Map(roles.map(x=>[x.project_id,x.role]));
+    }catch(e){if(active===session)message(e.message);}
+  }
+  if(view==="real")realReview.activate(session?.user.id||null);
+}
 function switchView(v){
-  view=v;const names={review:"Dataset Review",chat:"Shared Conversations",access:"Access & Settings"};
-  for(const name of Object.keys(names))$(name+"-view").hidden=name!==v;
+  const fromReal=view==="real";
+  view=v;const names={review:"Dataset Review",real:"TIP Real 真实数据审核",chat:"Shared Conversations",access:"Access & Settings"};
+  for(const name of Object.keys(names))if($(name+"-view"))$(name+"-view").hidden=name!==v;
   for(const b of document.querySelectorAll("[data-view]"))b.classList.toggle("active",b.dataset.view===v);
+  if(v==="real"){
+    if(window.location?.hash!=="#real")window.history.replaceState(null,"","#real");
+    void openReal();
+  }else{
+    realReview?.deactivate();
+    if(fromReal&&window.location?.hash==="#real"){
+      window.history.replaceState(null,"","#tip");
+    }
+  }
+  if(v==="review"&&session&&!assets.length)void loadAssets();
   $("title").textContent=names[v];if(v==="chat"&&session)loadThreads();
   if(v==="access"&&session)loadAdmin();
 }
@@ -1134,10 +1175,12 @@ $("activationForm").onsubmit=activateAccount;
 $("adminProject").onchange=$("adminThread").onchange=loadAdminMembers;
 if(configured){for(const id of ["username","password","submitLogin"])$(id).disabled=false;$("loginHint").textContent="请输入已授权的完整邮箱，西湖大学账号也可输入邮箱前缀。";}
 updateMode();render();
+if(window.location?.hash==="#real")switchView("real");
 checkActivationLink();
-if(typeof window.setInterval==="function"){window.setInterval(pollThread,8000);window.setInterval(pollReview,15000);window.setInterval(()=>{if(session)void flushReviewQueue();},500);}
+if(typeof window.setInterval==="function"){window.setInterval(pollThread,8000);window.setInterval(pollReview,15000);window.setInterval(()=>{if(view==="real"&&!document.hidden)void realReview?.poll();},8000);window.setInterval(()=>{if(session)void flushReviewQueue();},500);}
 if(typeof window.addEventListener==="function"){
+  window.addEventListener("hashchange",()=>{if(window.location.hash==="#real"&&view!=="real")switchView("real");else if(window.location.hash==="#tip"&&view==="real"){switchView("review");if(session)void loadAssets();}});
   window.addEventListener("storage",e=>{if(session&&e.key?.startsWith(reviewQueuePrefix())){restoreReviewQueue();overlayReviews();render();if(e.newValue===null)void loadAssets(true);}});
-  window.addEventListener("beforeunload",e=>{if(session&&(queuedReviews.size||queueConflicts.size)){e.preventDefault();e.returnValue="";}});
+  window.addEventListener("beforeunload",e=>{if(session&&(queuedReviews.size||queueConflicts.size||realReview?.dirty())){e.preventDefault();e.returnValue="";}});
 }
 

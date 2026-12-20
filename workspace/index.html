@@ -9,9 +9,11 @@
 <title>Research Workspace — Dataset Review</title>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="workspace-v2.css">
+<link rel="stylesheet" href="real-review.css?v=20261220-1">
 <script defer src="config.js"></script>
 <script defer src="pair-publisher.js?v=20261203-1"></script>
-<script defer src="app.js?v=20261220-fast-previews"></script>
+<script defer src="real-review.js?v=20261220-1"></script>
+<script defer src="app.js?v=20261220-real"></script>
 </head>
 <body>
 <aside class="sidebar">
@@ -19,6 +21,7 @@
   <div class="nav-group">WORKSPACE</div>
   <nav aria-label="工作区">
     <button data-view="review" class="nav active"><span>▧</span>Dataset Review</button>
+    <button data-view="real" class="nav"><span>◫</span>TIP Real</button>
     <button data-view="chat" class="nav"><span>▤</span>Conversations</button>
     <button data-view="access" class="nav"><span>⚙</span>Access & Settings</button>
   </nav>
@@ -49,6 +52,7 @@
       <p class="review-hint">自动下一张 · ← → 切换 · Space 放大 · Z 撤销 <span id="queueStatus" role="status"></span> <button id="reviewConflicts" class="btn" hidden>查看同步冲突</button></p>
     </div>
   </section>
+  <section id="real-view" class="real-review" aria-label="TIP Real 真实数据审核" hidden></section>
   <section id="chat-view" hidden>
     <div class="conversation-layout">
       <aside class="conversation-sidebar" aria-label="共享会话">

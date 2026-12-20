@@ -24,6 +24,8 @@ const REVIEW_BRIDGE="http://127.0.0.1:18773";
 let reviewSyncBusy=false,reviewSyncSignature="",reviewSyncStatus="尚未连接本地同步桥";
 let cloudPublishBusy=false;
 let reviewPacks=new Map(),packCache=new Map(),assetRefreshBusy=false;
+const tipPacks=new Map();
+let partialCatalog=false,lastFullLoad=0;
 let queuedReviews=new Map(),queueConflicts=new Map(),queueFlushing=false,queueRetryAt=0;
 const PRELOAD_COUNT=20,PRELOAD_CONCURRENCY=6;
 const reviewQueuePrefix=()=>session?"research.review.v2."+session.user.id+".":"";
@@ -203,13 +205,13 @@ function render() {
   for (const row of rows) totals[row.status]++;
   $("total").textContent=rows.length; $("pending").textContent=totals.pending+totals.hold;
   $("accepted").textContent=totals.accepted; $("rejected").textContent=totals.rejected;
-  $("reviewedCount").textContent=(totals.accepted+totals.rejected)+" / "+rows.length;
+  $("reviewedCount").textContent=partialCatalog?"正在载入其余候选":(totals.accepted+totals.rejected)+" / "+rows.length;
   $("progress").max=rows.length || 1; $("progress").value=totals.accepted+totals.rejected;
   $("assetName").textContent=a?.name || "尚未载入候选图像";
   $("assetMeta").textContent=isPair(a)?["左 · Passive　右 · Texture",a.category].filter(Boolean).join("　"):a?.review_batch_id?"左图 · Left Source-on　　右图 · Left GT Texture":a?.category || (a?"Preview figure":"PNG / JPEG / WebP");
   $("assetStatus").textContent=states[a?.status || "pending"]; $("assetStatus").dataset.status=a?.status || "pending";
   const index=list.findIndex(x=>x.id===current); $("position").textContent=(index+1)+" / "+list.length;
-  $("export").disabled=!rows.length||busy||!!queuedReviews.size||!!queueConflicts.size;
+  $("export").disabled=partialCatalog||!rows.length||busy||!!queuedReviews.size||!!queueConflicts.size;
   $("finalBatch").disabled=!session||!batch||busy||projectRoles.get(batch.project_id)!=="owner"||totals.pending+totals.hold>0||!!queuedReviews.size||!!queueConflicts.size;
   updateQueueStatus();
   const allNew=assets.filter(x=>x.review_batch_id);
@@ -233,17 +235,29 @@ function render() {
     for(const x of history.slice(-4))nearby.add(x.id);
     for(const x of assets)if(x.url&&!nearby.has(x.id)){URL.revokeObjectURL(x.url);delete x.url;delete x.decoded;}
     if(!needsFiles&&!a.url&&!a.loading&&!a.failed)void loadImage(a);
-    prefetchReviewImages();
+    prefetchReviewImages(list);
   }
 }
-function prefetchReviewImages(){
+function prefetchReviewImages(list=visible()){
   if(!session||view!=="review")return;
-  const list=visible(),index=list.findIndex(x=>x.id===current);
+  const index=list.findIndex(x=>x.id===current);
   if(index<0)return;
   let capacity=PRELOAD_CONCURRENCY-assets.filter(x=>x.loading).length;
-  for(const x of list.slice(index,index+PRELOAD_COUNT+1)){
+  const ahead=list.slice(index,index+PRELOAD_COUNT+1);
+  for(const x of ahead){
     if(capacity<=0)break;
     if(canLoadPreview(x)&&!x.url&&!x.loading&&!x.failed){capacity--;void loadImage(x);}
+  }
+  // Several image decoders may share a single transfer. Warm the next pack too.
+  if(pairMode()){
+    const warming=new Set();
+    for(const x of ahead){
+      if(x.url||x.failed)continue;
+      const key=tipPackKey(x);
+      if(!key||warming.has(key))continue;
+      warming.add(key);void fetchTipPack(x.project_id,key).catch(()=>{});
+      if(warming.size===2)break;
+    }
   }
 }
 async function api(path, options={}) {
@@ -280,6 +294,47 @@ async function fetchReviewPack(batchId){
   })();
   packCache.set(key,promise);
   try{return await promise;}catch(e){packCache.delete(key);throw e;}
+}
+function tipPackKey(a){
+  if(!isPair(a)||!/^[a-f0-9-]+$/.test(a.project_id))return null;
+  return /^([a-f0-9]{64})\/[A-Za-z0-9._-]+\.webp$/.exec(a.preview_path.slice(a.project_id.length+5))?.[1]||null;
+}
+function fetchTipPack(project,key){
+  const id=project+"/"+key;
+  const cached=tipPacks.get(id);
+  if(cached&&(!cached.retryAfter||cached.retryAfter>Date.now())){
+    tipPacks.delete(id);tipPacks.set(id,cached);return cached.promise;
+  }
+  const owner=session,entry={};
+  entry.promise=(async()=>{
+    const url=config.url.replace(/\/$/,"")+"/storage/v1/object/authenticated/research-review-packs/"+project+"/tip/"+key+".bin";
+    const response=await fetch(url,{headers:{apikey:config.publishableKey,Authorization:"Bearer "+owner.access_token},cache:"no-store",signal:AbortSignal.timeout(8000)});
+    if(!response.ok||session!==owner)throw Error("小包不可用");
+    const raw=await response.arrayBuffer();
+    if(raw.byteLength<5||raw.byteLength>8388608||await hash(new Blob([raw]))!==key)throw Error("小包校验失败");
+    const size=new DataView(raw).getUint32(0,true),start=4+size;
+    if(size<2||size>65536||start>=raw.byteLength)throw Error("小包头部错误");
+    const h=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(new Uint8Array(raw,4,size)));
+    if(h.schema!=="tip-pairs-1"||h.project_id!==project||!Array.isArray(h.entries)||!h.entries.length||h.entries.length>24)throw Error("小包项目错误");
+    const index=new Map();let offset=0;
+    for(const item of h.entries){
+      if(typeof item.id!=="string"||!item.id||index.has(item.id)||item.offset!==offset||
+         !Number.isSafeInteger(item.length)||item.length<1||start+offset+item.length>raw.byteLength)throw Error("小包索引错误");
+      index.set(item.id,item);offset+=item.length;
+    }
+    if(start+offset!==raw.byteLength)throw Error("小包长度错误");
+    return {raw,start,index};
+  })().catch(e=>{entry.retryAfter=Date.now()+30000;throw e;});
+  tipPacks.set(id,entry);
+  while(tipPacks.size>6)tipPacks.delete(tipPacks.keys().next().value);
+  return entry.promise;
+}
+async function tipImage(a,key){
+  const pack=await fetchTipPack(a.project_id,key),item=pack.index.get(a.external_id);
+  if(!item||item.length!==Number(a.preview_bytes))throw Error("预览图长度错误");
+  const blob=new Blob([new Uint8Array(pack.raw,pack.start+item.offset,item.length)],{type:"image/webp"});
+  if(await hash(blob)!==a.preview_sha256)throw Error("预览图校验错误");
+  return blob;
 }
 async function pairFromBlob(blob){
   const bitmap=await createImageBitmap(blob);
@@ -327,6 +382,11 @@ async function loadImage(a) {
         await checkPreviewDimensions(blob);
       }else{return;}
     }else{
+      const key=tipPackKey(a);
+      if(key)blob=await tipImage(a,key).catch(()=>null);
+      if(!valid())return;
+    }
+    if(!a.review_batch_id&&!blob){
       const path=a.preview_path.split("/").map(encodeURIComponent).join("/");
       const r=await fetch(config.url.replace(/\/$/,"")+"/storage/v1/object/authenticated/research-previews/"+path,{headers:{apikey:config.publishableKey,Authorization:"Bearer "+token},cache:"no-store",signal:AbortSignal.timeout(30000)});
       if(!r.ok)throw Error("预览图读取失败，请检查授权。");
@@ -344,7 +404,7 @@ async function loadImage(a) {
     a.url=url;if(current===a.id)render();
   } catch(e){if(valid()){a.failed=true;if(current===a.id)message(e.message);}} finally {if(valid()){a.loading=false;if(current===a.id&&a.failed)render();else prefetchReviewImages();}}
 }
-function clearAssets(){imageEpoch++; for(const a of assets)if(a.url)URL.revokeObjectURL(a.url);assets=[];current=null;history=[];saved.clear();}
+function clearAssets(){imageEpoch++; tipPacks.clear();partialCatalog=false;for(const a of assets)if(a.url)URL.revokeObjectURL(a.url);assets=[];current=null;history=[];saved.clear();}
 async function hash(f){const raw=await crypto.subtle.digest("SHA-256",await f.arrayBuffer());return [...new Uint8Array(raw)].map(n=>n.toString(16).padStart(2,"0")).join("");}
 let pairPublishing=false;
 let nextPairAttempt=0;
@@ -584,36 +644,94 @@ function updateMode(){
   if(!yes){reviewBatches=[];reviewPacks.clear();packCache.clear();queuedReviews.clear();queueConflicts.clear();localBatchFiles.clear();activeBatch="legacy";pairSource="";lastPairPoll=0;reviewSyncSignature="";reviewSyncStatus="尚未连接本地同步桥";renderBatchSelector();}
   message(yes?"授权模式 · 仅访问当前账号授权的项目与对话。":"本地模式 · 图片不会上传；审核后可导出 JSON。"+(configured?"共享模式需登录。":"正式共享后端尚未配置。"));
 }
-async function fetchAllAssets(){
-  const rows=[],seen=new Set();let after=null;
-  const fields="id,project_id,external_id,preview_sha256,preview_bytes,review_batch_id,review_copy_sha256,review_copy_bytes,review_copy_ready_at,name,category,preview_path,status,reason,note,reviewed_at,revision";
+const assetFields="id,project_id,external_id,preview_sha256,preview_bytes,preview_uploaded_at,review_batch_id,review_copy_sha256,review_copy_bytes,review_copy_ready_at,name,category,preview_path,status,reason,note,reviewed_at,revision";
+const tipFilter="&review_batch_id=is.null&preview_path=like.*/tip/*";
+const sortAssets=rows=>rows.sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
+async function assetPages(where="",lower="",upper=""){
+  const rows=[],seen=new Set(),owner=session;let after=null;
   for(;;){
-    const page=await api("/rest/v1/workspace_assets?select="+fields+"&order=id.asc&limit=500"+(after?"&id=gt."+encodeURIComponent(after):""));
+    const from=after?"&id=gt."+encodeURIComponent(after):lower?"&id=gte."+lower:"";
+    const page=await api("/rest/v1/workspace_assets?select="+assetFields+where+"&order=id.asc&limit=500"+from+(upper?"&id=lt."+upper:""));
+    if(session!==owner)throw Error("登录已变更");
     if(!Array.isArray(page))throw Error("候选清单读取失败");
     if(!page.length)break;
-    for(const row of page){if(seen.has(row.id))throw Error("候选清单分页重复");seen.add(row.id);rows.push(row);}
+    for(const row of page){
+      if(seen.has(row.id)||(lower&&row.id<lower)||(upper&&row.id>=upper))throw Error("候选清单分页重复");
+      seen.add(row.id);rows.push(row);
+    }
     after=page[page.length-1].id;
     if(page.length<500)break;
   }
-  return rows.sort((a,b)=>a.name.localeCompare(b.name)||a.id.localeCompare(b.id));
+  return rows;
+}
+async function fetchAllAssets(parallel=false){
+  if(!parallel)return sortAssets(await assetPages());
+  // Disjoint UUID ranges keep keyset pagination stable while uploads continue.
+  const bounds=["",...["4","8","c"].map(c=>c+"0000000-0000-0000-0000-000000000000"),""];
+  const parts=await Promise.all(bounds.slice(1).map((end,i)=>assetPages("",bounds[i],end)));
+  return sortAssets(parts.flat());
+}
+async function firstTipPage(){
+  const project="/rest/v1/workspace_assets?select=project_id"+tipFilter+"&limit=1&order=project_id.";
+  const [first,last,rows]=await Promise.all([
+    api(project+"asc"),api(project+"desc"),
+    api("/rest/v1/workspace_assets?select="+assetFields+tipFilter+"&status=in.(pending,hold)&order=name.asc,id.asc&limit=48")
+  ]);
+  // Never choose between multiple private queues on the user's behalf.
+  const id=first[0]?.project_id;
+  return id&&id===last[0]?.project_id&&rows.every(a=>isPair(a)&&a.project_id===id)?sortAssets(rows):[];
+}
+async function tipUpdates(){
+  // Derive the watermark from server timestamps. Overlap two minutes for delayed commits.
+  let latest=0;
+  for(const a of assets)if(isPair(a)){
+    latest=Math.max(latest,Date.parse(a.preview_uploaded_at)||0,Date.parse(a._server?.reviewed_at)||0);
+  }
+  if(!latest)return null;
+  const since=encodeURIComponent(new Date(latest-120000).toISOString());
+  const rows=await assetPages(tipFilter+"&or=(preview_uploaded_at.gte."+since+",reviewed_at.gte."+since+")");
+  const byId=new Map(assets.map(a=>[a.id,a]));
+  for(const a of rows)if(isPair(a))byId.set(a.id,a);
+  return sortAssets([...byId.values()]);
 }
 async function loadAssets(preserve=false){
   if(!session||busy||assetRefreshBusy)return;
-  const loginSession=session;assetRefreshBusy=true;if(!preserve){busy=true;render();}
+  const loginSession=session;assetRefreshBusy=loginSession;if(!preserve){busy=true;render();}
+  const startup=!preserve&&!lastPairPoll&&window.location?.hash==="#tip";
   try{
-    const [rows,roles,batches,packs]=await Promise.all([
-      fetchAllAssets(),
-      api("/rest/v1/workspace_members?select=project_id,role&user_id=eq."+encodeURIComponent(session.user.id)),
+    const members=api("/rest/v1/workspace_members?select=project_id,role&user_id=eq."+encodeURIComponent(session.user.id));
+    const [roles,first]=await Promise.all([members,startup?firstTipPage().catch(()=>[]):[]]);
+    if(session!==loginSession)return;
+    const permissions=new Map(roles.map(x=>[x.project_id,x.role]));
+    if(first.length&&permissions.has(first[0].project_id)){
+      clearAssets();assets=first;partialCatalog=true;projectRoles=permissions;
+      for(const a of assets)updateServerReview(a,a);
+      restoreReviewQueue();overlayReviews();renderBatchSelector(true);chooseInitialFilter();
+      busy=false;preserve=true;render();
+    }
+    const revoked=[...projectRoles.keys()].some(id=>!permissions.has(id));
+    if(revoked){
+      clearAssets();reviewBatches=[];reviewPacks.clear();packCache.clear();localBatchFiles.clear();
+      $("zoomImage").removeAttribute("src");renderBatchSelector();render();
+    }
+    const incremental=preserve&&!partialCatalog&&pairMode()&&!revoked&&Date.now()-lastFullLoad<600000;
+    const delta=incremental?await tipUpdates().catch(()=>null):null;
+    if(session!==loginSession)return;
+    const [rows,batches,packs]=delta?[delta,reviewBatches,[...reviewPacks.values()]]:await Promise.all([
+      fetchAllAssets(startup||pairMode()),
       api("/rest/v1/workspace_review_batches?select=id,project_id,batch_key,manifest_sha256,candidate_count,frame_index,finalized_at&order=created_at.desc"),
       api("/rest/v1/workspace_review_packs?select=batch_id,project_id,manifest_sha256,pack_sha256,pack_bytes,candidate_count,ready_at")
     ]);
     if(session!==loginSession)return;
+    if(!delta)lastFullLoad=Date.now();
+    partialCatalog=false;
     const newPacks=new Map(packs.map(p=>[p.batch_id,p]));
     if(preserve){
       const old=new Map(assets.map(a=>[a.id,a]));
       assets=rows.map(r=>{
         const a=old.get(r.id);old.delete(r.id);
         if(!a){updateServerReview(r,r);return r;}
+        if(a===r)return a;
         const changed=a.preview_path!==r.preview_path||a.preview_sha256!==r.preview_sha256||a.preview_bytes!==r.preview_bytes;
         const newPack=newPacks.has(r.review_batch_id)&&!reviewPacks.has(r.review_batch_id);
         if(changed){a.loading=false;delete a.failed;if(a.url)URL.revokeObjectURL(a.url);delete a.url;delete a.decoded;}
@@ -622,14 +740,15 @@ async function loadAssets(preserve=false){
       });
       for(const a of old.values())if(a.url)URL.revokeObjectURL(a.url);
     }else{clearAssets();assets=rows;for(const a of assets)updateServerReview(a,a);}
-    projectRoles=new Map(roles.map(x=>[x.project_id,x.role]));reviewBatches=batches;reviewPacks=newPacks;
+    projectRoles=permissions;reviewBatches=batches;reviewPacks=newPacks;
     restoreReviewQueue();overlayReviews();
     for(const id of localBatchFiles.keys())if(!reviewBatches.some(b=>b.id===id))localBatchFiles.delete(id);
     renderBatchSelector(!preserve&&!lastPairPoll);if(!preserve)chooseInitialFilter();
     lastPairPoll=Date.now();
     if(!preserve)message("已读取 "+rows.length+" 个授权候选。新候选默认只显示待审核。");
-  }catch(e){message(e.message);}finally{assetRefreshBusy=false;if(!preserve)busy=false;render();}
-  if(session)void flushReviewQueue();
+  }catch(e){if(session===loginSession)message(e.message);}
+  finally{if(assetRefreshBusy===loginSession){assetRefreshBusy=false;if(!preserve)busy=false;render();}}
+  if(session===loginSession)void flushReviewQueue();
 }
 async function pollReview(){
   if(!session||reviewSyncBusy||cloudPublishBusy)return;
@@ -713,6 +832,7 @@ async function logout(){
   restoreReviewQueue();
   if((queuedReviews.size||queueConflicts.size)&&!confirm("有审核记录尚待同步或核对。退出后它们会保存在此浏览器中，重新登录同一账号可继续同步。确认退出？"))return;
   try{await api("/auth/v1/logout?scope=local",{method:"POST",signal:AbortSignal.timeout(5000)});}catch{}
+  assetRefreshBusy=false;lastFullLoad=0;
   session=null;clearAssets();projectRoles.clear();chatEpoch++;thread=null;threadList=[];chatRows=[];olderAvailable=false;lastThreadSignature="";$("messages").replaceChildren();$("threads").replaceChildren();$("threadTitle").textContent="Shared conversations";$("threadStatus").textContent="请登录以查看授权会话";$("sourceLink").hidden=$("historyImport").hidden=true;$("sourceLink").removeAttribute("href");$("message").value="";$("send").disabled=$("message").disabled=$("ask").disabled=true;$("zoomImage").removeAttribute("src");updateMode();render();renderThreadList();renderThreadMessages([],true);
 }
 function switchView(v){

@@ -7,6 +7,10 @@
   const tokens=x=>Array.isArray(x)?x.filter(v=>typeof v==="string"):[];
   const time=(seconds)=>Number.isFinite(seconds)?Number(seconds).toFixed(3)+" s":"—";
   const sourcePattern=/^(.*?)?(\d{3})_(\d{2})-(\d+)$/;
+  const v2SourcePattern=/^v2_([A-Za-z][A-Za-z0-9]*)_(\d{2,3}(?:[pP]\d{1,2})?)_(\d{1,2}(?:[pP]\d{1,2})?)-(\d{1,6})$/;
+  const batches={v2:"TIP v2",v1:"TIP 首批"};
+  const scopes={...batches,all:"全部批次"};
+  const batchFor=a=>a.external_id?.startsWith("v2_")?"v2":"v1";
   const frameRole=i=>i===0||i===10?"active":"passive";
   const flagNames={
     nonuniform_time:"时间分布不均",check_passive_response:"被动残留待核",off_baseline_unstable:"关灯后基线不稳",
@@ -15,13 +19,16 @@
     acquisition_excluded:"采集异常",no_valid_interval:"无候选区间",short_recording:"录像过短",
     short_plateau:"稳定主动段过短",insufficient_pulses:"主动脉冲不足",timestamp_gap:"时间戳有间隔异常",
     nonmonotonic_time:"时间戳顺序异常",too_few_passive:"稳定被动帧不足",insufficient_stable_baseline:"稳定基线不足",
-    short_or_clipped:"脉冲过短或被截断",check_contrast:"对比度待核"
+    short_or_clipped:"脉冲过短或被截断",check_contrast:"对比度待核",off_grid_capture:"非计划采集条件",
+    repeat_condition:"重复采集条件",active_uncertainty:"主动状态待核",distance_label_check:"距离标签待确认"
   };
   const flagLabel=key=>flagNames[key]||key.replaceAll("_"," ");
   function catalogMeta(a) {
-    const [scene,flags=""]=String(a.category||"").split("|"),m=sourcePattern.exec(a.external_id||a.name);
+    const [scene,flags=""]=String(a.category||"").split("|");
+    const batch=batchFor(a),m=(batch==="v2"?v2SourcePattern:sourcePattern).exec(a.external_id||a.name);
     const label=scene||m?.[1]||"未分类";
-    return {scene:label,sceneKey:label.toLocaleLowerCase("en-US"),temperature:m?.[2]||"",distance:m?.[3]||"",flags:flags.split(",").filter(Boolean)};
+    return {scene:label,sceneKey:label.toLocaleLowerCase("en-US"),temperature:m?.[2]?.replace(/[pP]/,".")||"",
+      distance:m?.[3]?.replace(/[pP]/,".")||"",flags:flags.split(",").filter(Boolean),sourceNumber:m?.[4]||""};
   }
   function candidateList(interval,i){
     const c=Array.isArray(interval.candidates?.[i])?interval.candidates[i]:[];
@@ -76,16 +83,42 @@
   }
   function attach({root,projectId,api,storage,canEdit}){
     const find=s=>root.querySelector(s);
-    root.innerHTML='<details class="real-browser"><summary class="real-queue-title">录像队列 <span data-count></span></summary><div class="real-browser-body"><div class="real-filter"><input aria-label="查找录像" type="search" placeholder="查找场景或编号"><label>审核状态<select data-key="status" aria-label="审核状态"></select></label><details class="real-filter-more"><summary>场景与异常筛选</summary><div><label>场景<select data-key="scene"></select></label><label>光源温度<select data-key="temperature"></select></label><label>距离<select data-key="distance"></select></label><label>异常<select data-key="flags"></select></label></div></details></div><button type="button" class="btn real-next-pending" data-pending>下一待审</button><div class="real-catalog" data-catalog></div></div></details><article class="real-detail" data-detail></article><dialog class="real-zoom" data-zoom><button class="btn" data-dismiss>关闭</button><img class="real-zoom-img" alt="审核预览按需放大"></dialog>';
+    root.innerHTML=`<details class="real-browser">
+      <summary class="real-queue-title">录像队列 <span data-count></span></summary>
+      <div class="real-browser-body">
+        <div class="real-filter">
+          <label>采集批次<select data-batch></select></label>
+          <input aria-label="查找录像" type="search" placeholder="查找场景或编号">
+          <label>审核状态<select data-key="status" aria-label="审核状态"></select></label>
+          <details class="real-filter-more"><summary>场景与异常筛选</summary><div>
+            <label>场景<select data-key="scene"></select></label><label>光源温度<select data-key="temperature"></select></label>
+            <label>距离<select data-key="distance"></select></label><label>异常<select data-key="flags"></select></label>
+            <label>排序<select data-order><option value="name">录像名称</option><option value="serial">流水号</option></select></label>
+          </div></details>
+        </div>
+        <button type="button" class="btn real-next-pending" data-pending>下一待审</button>
+        <div class="real-catalog" data-catalog></div>
+      </div>
+    </details>
+    <article class="real-detail" data-detail></article>
+    <dialog class="real-zoom" data-zoom aria-labelledby="real-zoom-title">
+      <div class="real-zoom-tools">
+        <h3 id="real-zoom-title"></h3><span class="real-zoom-status" role="status"></span>
+        <button type="button" class="btn" data-center aria-pressed="false">中心 2×</button>
+        <button type="button" class="btn" data-dismiss>关闭</button>
+      </div>
+      <div class="real-zoom-view"><img class="real-zoom-img" alt="审核预览"></div>
+    </dialog>`;
     const queue=find(".real-browser"),narrow=window.matchMedia("(max-width: 760px)");
     queue.open=!narrow.matches;
     narrow.addEventListener("change",e=>{queue.open=!e.matches;});
-    const catalog=find("[data-catalog]"),detail=find("[data-detail]"),summary=find("[data-count]"),search=find("input");
-    const zoom=find("[data-zoom]"),zoomImage=zoom.querySelector("img");
-    let owner=null,rows=[],currentID=null,intervalID=null,token=0,zoomToken=0,selectedFrame=0,loading=false,saving=false,dirty=false,serverRevision=null,undo=null,player=null,hidden=true,polling=false,newest=0,lastFull=0,localPack=null,baseReview=null,draft=null;
+    const catalog=find("[data-catalog]"),detail=find("[data-detail]"),summary=find("[data-count]"),search=find("input"),batchSelect=find("[data-batch]"),orderSelect=find("[data-order]");
+    const zoom=find("[data-zoom]"),zoomImage=zoom.querySelector("img"),zoomTitle=find("#real-zoom-title"),zoomStatus=find(".real-zoom-status"),centerZoom=find("[data-center]");
+    let owner=null,rows=[],activeBatch=null,currentID=null,intervalID=null,token=0,zoomToken=0,selectedFrame=0,loading=false,saving=false,dirty=false,serverRevision=null,undo=null,player=null,hidden=true,polling=false,newest=0,lastFull=0,localPack=null,baseReview=null,draft=null;
     let frameControls=null,observer=null,editing=false,diagnosticOpen=false,noteOpen=false;
     const cache=new Map(),highCache=new Map(),urls=new Map(),filters=[...root.querySelectorAll("[data-key]")];
     const selected=()=>rows.find(r=>r.id===currentID);
+    const batchRows=()=>activeBatch==="all"?rows:rows.filter(a=>batchFor(a)===activeBatch);
     function el(tag,cls,content){const n=document.createElement(tag);if(cls)n.className=cls;if(content!==undefined)n.textContent=String(content);return n;}
     function btn(label,action){const b=el("button","btn",label);b.type="button";b.onclick=action;return b;}
     function opt(value,label){const o=el("option","",label);o.value=value;return o;}
@@ -93,16 +126,22 @@
     function stopPlayer(){clearTimeout(player);player=null;}
     function closeZoom(){++zoomToken;zoomImage.removeAttribute("src");if(zoom.open)zoom.close();}
     find("[data-dismiss]").onclick=closeZoom;zoom.addEventListener("close",()=>{if(!zoom.open){++zoomToken;zoomImage.removeAttribute("src");}});
+    centerZoom.onclick=()=>centerZoom.setAttribute("aria-pressed",String(zoom.classList.toggle("real-zoom-center")));
     function message(s){const n=find("[data-message]");if(n)n.textContent=s;}
     function selectedUri(f,high=false){
       const b=(high&&f.high)||f,k=f.index+(high&&f.high?"-high":"");
       if(!urls.has(k))urls.set(k,URL.createObjectURL(new Blob([localPack.raw.slice(localPack.start+b.offset,localPack.start+b.offset+b.length)],{type:b.mime})));
       return urls.get(k);
     }
-    async function showZoom(f){
+    async function showZoom(f,heading){
       const a=selected(),p=localPack,epoch=token,ticket=++zoomToken;
-      zoomImage.src=selectedUri(f,!p.high_sha256);zoom.showModal();
-      if(!a||!f.high||!p.high_sha256)return;
+      const fetchHigh=!!(f.high&&p.high_sha256);
+      frameControls?.pause();
+      zoom.classList.remove("real-zoom-center");centerZoom.setAttribute("aria-pressed","false");
+      zoomTitle.textContent=heading+" · "+frameText(f);
+      zoomStatus.textContent=fetchHigh?"正在加载高清图…":f.high?"高清预览":"轻量预览";
+      zoomImage.src=selectedUri(f,!fetchHigh);zoom.showModal();
+      if(!fetchHigh)return;
       const path=a.preview_path.replace(/\.bin$/,".high.bin");
       const key=path+"/"+p.high_sha256;
       try{
@@ -122,12 +161,13 @@
         const id=f.index+"-high";
         if(!urls.has(id))urls.set(id,URL.createObjectURL(new Blob([raw.slice(f.high.offset,f.high.offset+f.high.length)],{type:f.high.mime})));
         zoomImage.src=urls.get(id);
-      }catch(e){if(epoch===token&&ticket===zoomToken)message(e.message+"。仍可查看轻量预览。");}
+        zoomStatus.textContent="高清预览";
+      }catch{if(epoch===token&&ticket===zoomToken&&zoom.open)zoomStatus.textContent="高清加载失败，显示轻量预览";}
     }
     function metadata(a){return catalogMeta(a);}
     function list(){
       const q=search.value.trim().toLowerCase();
-      return rows.filter(r=>{
+      const visible=batchRows().filter(r=>{
         const m=metadata(r);
         return (!q||(r.name+" "+r.external_id+" "+m.scene).toLowerCase().includes(q))&&filters.every(x=>{
           if(!x.value)return true;
@@ -136,26 +176,48 @@
           return Array.isArray(value)?value.includes(x.value):value===x.value;
         });
       });
+      const bySerial=orderSelect.value==="serial";
+      if(activeBatch==="all"||bySerial)visible.sort((a,b)=>{
+        const group=batchFor(b).localeCompare(batchFor(a));
+        if(group||!bySerial)return group;
+        return (Number(metadata(a).sourceNumber||Infinity)-Number(metadata(b).sourceNumber||Infinity))||a.name.localeCompare(b.name,"zh",{numeric:true});
+      });
+      return visible;
     }
     function renderCatalog(){
+      const activeRows=batchRows(),counts={v1:0,v2:0,all:rows.length};
+      for(const a of rows)counts[batchFor(a)]++;
+      batchSelect.replaceChildren(...Object.entries(scopes).map(([key,name])=>{
+        const item=opt(key,name+" · "+counts[key]+" 段");item.disabled=!counts[key];return item;
+      }));
+      batchSelect.value=activeBatch||"";batchSelect.disabled=!rows.length;
+      const scenes=new Map(activeRows.map(r=>{const m=metadata(r);return [m.sceneKey,m.scene];}));
       for(const select of filters){
         const key=select.dataset.key,value=select.value;
-        const scenes=new Map(rows.map(r=>{const m=metadata(r);return [m.sceneKey,m.scene];}));
-        const values=key==="status"?Object.keys(states):key==="scene"?[...scenes.keys()].sort():[...new Set(rows.flatMap(r=>metadata(r)[key]).filter(Boolean))].sort((a,b)=>String(a).localeCompare(String(b),"zh",{numeric:true}));
+        const values=key==="status"?Object.keys(states):key==="scene"?[...scenes.keys()].sort():[...new Set(activeRows.flatMap(r=>metadata(r)[key]).filter(Boolean))].sort((a,b)=>key==="temperature"||key==="distance"?Number(a)-Number(b):a.localeCompare(b,"zh"));
         select.replaceChildren(opt("",key==="status"?"全部状态":"全部"),...values.map(v=>opt(v,key==="status"?states[v]:key==="scene"?scenes.get(v):key==="flags"?flagLabel(v):v+(key==="temperature"?" °C":key==="distance"?" cm":""))));
         if(values.includes(value))select.value=value;
       }
       const visible=list();
-      const pending=rows.filter(r=>r.status==="pending").length,hold=rows.filter(r=>r.status==="hold").length;
-      summary.textContent=rows.length?pending+" 待审"+(hold?" · "+hold+" 复核":"")+" / "+rows.length:owner?"暂无录像":"";
+      const pending=activeRows.filter(r=>r.status==="pending").length,hold=activeRows.filter(r=>r.status==="hold").length;
+      summary.textContent=activeBatch?scopes[activeBatch]+" · "+pending+" 待审"+(hold?" · "+hold+" 复核":"")+" / "+activeRows.length:owner?"暂无录像":"";
       find("[data-pending]").disabled=!visible.some(r=>r.status==="pending"&&r.id!==currentID);
       const scroll=catalog.scrollTop;
       catalog.replaceChildren(...visible.map(a=>{
         const b=btn("",()=>{if(narrow.matches&&(!dirty||currentID===a.id))queue.open=false;void select(a.id);});
         b.className="real-catalog-row";b.dataset.status=a.status;b.setAttribute("aria-current",String(a.id===currentID));
-        b.append(el("strong","",a.name),el("small","",(states[a.status]||a.status)+(metadata(a).flags.length?" · 有标记":"")));return b;
+        const scope=activeBatch==="all"?batches[batchFor(a)]+" · ":"";
+        b.append(el("strong","",a.name),el("small","",scope+(states[a.status]||a.status)+(metadata(a).flags.length?" · 有标记":"")));return b;
       }));catalog.scrollTop=scroll;
     }
+    batchSelect.onchange=()=>{
+      if(saving||dirty&&!confirm("本段还有未保存的编辑。切换采集批次？")){batchSelect.value=activeBatch;return;}
+      activeBatch=batchSelect.value;search.value="";
+      for(const filter of filters)filter.value="";
+      catalog.scrollTop=0;renderCatalog();
+      void select(list()[0]?.id,true);
+    };
+    orderSelect.onchange=()=>{catalog.scrollTop=0;renderCatalog();renderDetail();};
     function next(step){
       const visible=list(),at=visible.findIndex(x=>x.id===currentID);
       const a=visible[at<0?(step>0?0:visible.length-1):at+step];
@@ -224,7 +286,7 @@ function chart(canvas,p,changes,intervalId,focused,onSelect){
         title.textContent=heading;
         image.src=selectedUri(f);image.alt=heading+" "+frameText(f);
         photo.setAttribute("aria-label","放大"+heading);
-        photo.onclick=()=>void showZoom(f);
+        photo.onclick=()=>void showZoom(f,heading);
         caption.textContent=frameText(f)+(Number.isFinite(timeOffset)?" · Δt "+time(timeOffset):"");
       }
       update(frame);return {fig,update};
@@ -249,14 +311,16 @@ function chart(canvas,p,changes,intervalId,focused,onSelect){
       stopPlayer();observer?.disconnect();frameControls=null;
       const a=selected(),p=localPack;
       if(!owner){detail.replaceChildren(el("section","real-empty","请使用 Research Workspace 账号登录。"));return;}
-      if(!a){detail.replaceChildren(el("section","real-empty","没有符合筛选条件的录像。"));return;}
+      if(!a){const empty=el("section","real-empty","没有符合筛选条件的录像。");const msg=el("p","real-feedback");msg.dataset.message="";msg.setAttribute("role","status");empty.append(msg);detail.replaceChildren(empty);return;}
       const header=el("header","real-record"),identity=el("div");
       const facts=el("div","real-record-facts"),m=metadata(a);
       const temperature=p?.temperature_c??m.temperature,distance=p?.distance_cm??m.distance;
       identity.append(el("h2","real-record-name",a.name),facts);
-      facts.append(el("span","",p?.scene||m.scene));
+      facts.append(el("span","",batches[batchFor(a)]),el("span","",p?.scene||m.scene));
       if(temperature!=="")facts.append(el("span","","光源 "+temperature+" °C"));
-      if(distance!=="")facts.append(el("span","",distance+" cm"));
+      if(Number.isFinite(p?.planned_distance_cm)&&p.planned_distance_cm!==distance){
+        facts.append(el("span","","原始 "+distance+" cm"),el("span","","计划 "+p.planned_distance_cm+" cm 待确认"));
+      }else if(distance!=="")facts.append(el("span","",distance+" cm"));
       if(Number.isFinite(p?.duration_s))facts.append(el("span","",Number(p.duration_s.toFixed(2))+" s"));
       const visible=list(),at=visible.findIndex(r=>r.id===a.id),nav=el("div","real-record-nav");
       const prev=btn("‹",()=>next(-1)),later=btn("›",()=>next(1));
@@ -313,7 +377,7 @@ function chart(canvas,p,changes,intervalId,focused,onSelect){
         const center=framePanel("被动 P5",images[5],"real-primary-frame");
         const left=framePanel("主动 A0",images[0],"real-active-frame");
         const right=framePanel("主动 A1",images[10],"real-active-frame");
-        const monitor=el("div","real-monitor");monitor.append(left.fig,center.fig,right.fig);
+        const monitor=el("div",batchFor(a)==="v2"?"real-monitor real-monitor-v2":"real-monitor");monitor.append(left.fig,center.fig,right.fig);
         const strip=el("div","real-filmstrip");strip.setAttribute("aria-label","区间 11 帧");
         const slotName=i=>i===0?"A0":i===10?"A1":"P"+i;
         const buttons=images.map((frame,i)=>{
@@ -500,14 +564,21 @@ function chart(canvas,p,changes,intervalId,focused,onSelect){
     }
     async function poll(force=false){
       if(!owner||hidden||polling||saving)return;
-      polling=true;const login=owner;const before=selected();const old=before&&{revision:before.revision,hash:before.preview_sha256};
+      polling=true;const login=owner;
       try{
         const full=force||Date.now()-lastFull>120000||!newest;
         const fields="id,project_id,external_id,name,category,preview_path,preview_sha256,preview_bytes,preview_uploaded_at,status,note,reviewed_at,revision";
         const since=new Date(Math.max(0,newest-120000)).toISOString();
         const updates=full?"":"&or=(preview_uploaded_at.gte."+encodeURIComponent(since)+",reviewed_at.gte."+encodeURIComponent(since)+")";
-        const data=await api("/rest/v1/workspace_assets?select="+fields+"&project_id=eq."+projectId+"&review_batch_id=is.null&preview_path=like.*/real/*&order=name.asc,id.asc&limit=150"+updates);
-        if(login!==owner||hidden||saving||!Array.isArray(data))return;
+        const query="/rest/v1/workspace_assets?select="+fields+"&project_id=eq."+projectId+"&review_batch_id=is.null&preview_path=like.*/real/*&order=name.asc,id.asc"+updates;
+        const data=[],pageSize=150;
+        for(let offset=0;;offset+=pageSize){
+          const page=await api(query+"&limit="+pageSize+"&offset="+offset);
+          if(login!==owner||hidden||saving||!Array.isArray(page))return;
+          data.push(...page);
+          if(page.length<pageSize)break;
+        }
+        const before=selected(),old=before&&{revision:before.revision,hash:before.preview_sha256};
         const cached=new Map(rows.map(r=>[r.id,r]));
         const now=full?new Map():new Map(cached);
         for(const d of data){
@@ -515,6 +586,7 @@ function chart(canvas,p,changes,intervalId,focused,onSelect){
           const existing=cached.get(d.id);now.set(d.id,existing&&Number(existing.revision)>Number(d.revision)?existing:d);newest=Math.max(newest,Date.parse(d.reviewed_at)||0,Date.parse(d.preview_uploaded_at)||0);
         }
         rows=[...now.values()].sort((a,b)=>a.name.localeCompare(b.name,"zh",{numeric:true}));if(full)lastFull=Date.now();
+        if(!activeBatch&&rows.length)activeBatch=rows.some(a=>batchFor(a)==="v2")?"v2":"v1";
         renderCatalog();
         const a=selected();
         if(!a){
@@ -528,7 +600,7 @@ function chart(canvas,p,changes,intervalId,focused,onSelect){
       }catch(e){if(login===owner)message(e.message);}
       finally{polling=false;}
     }
-    function reset(){++token;stopPlayer();closeZoom();clearImages();rows=[];currentID=null;localPack=null;draft=null;undo=null;dirty=false;cache.clear();highCache.clear();newest=0;lastFull=0;renderCatalog();renderDetail();}
+    function reset(){++token;stopPlayer();closeZoom();clearImages();rows=[];activeBatch=null;currentID=null;localPack=null;draft=null;undo=null;dirty=false;cache.clear();highCache.clear();newest=0;lastFull=0;search.value="";orderSelect.value="name";for(const filter of filters)filter.value="";renderCatalog();renderDetail();}
     function activate(identity){
       hidden=false;
       if(owner!==identity){owner=identity;reset();}

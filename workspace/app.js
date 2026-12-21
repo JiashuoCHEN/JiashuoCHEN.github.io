@@ -320,7 +320,8 @@ function prefetchReviewImages(list=visible()){
   if(index<0)return;
   let capacity=PRELOAD_CONCURRENCY-assets.filter(x=>x.loading).length;
   const ahead=list.slice(index,index+PRELOAD_COUNT+1);
-  for(const x of ahead){
+  const nearby=pairMode()?[...ahead.slice(0,4),...list.slice(Math.max(0,index-2),index).reverse(),...ahead.slice(4)]:ahead;
+  for(const x of nearby){
     if(capacity<=0)break;
     if(canLoadPreview(x)&&!x.url&&!x.loading&&!x.failed){capacity--;void loadImage(x);}
   }
@@ -429,6 +430,41 @@ async function pairFromBlob(blob){
     throw Error("生成的审核图超过 24 KB");
   }finally{bitmap.close();}
 }
+async function fetchAuthenticatedPreview(a,token,controller){
+  const path=a.preview_path.split("/").map(encodeURIComponent).join("/");
+  const deadline=AbortSignal.timeout(30000);
+  const signal=controller?AbortSignal.any([deadline,controller.signal]):deadline;
+  const r=await fetch(config.url.replace(/\/$/,"")+"/storage/v1/object/authenticated/research-previews/"+path,{headers:{apikey:config.publishableKey,Authorization:"Bearer "+token},cache:"no-store",signal});
+  if(!r.ok)throw Error("预览图读取失败，请检查授权。");
+  const blob=await r.blob();
+  if(isPair(a)&&((a.preview_bytes&&Number(a.preview_bytes)!==blob.size)||(a.preview_sha256&&a.preview_sha256!==await hash(blob))))throw Error("审核图校验失败，请刷新候选列表。");
+  return blob;
+}
+async function readTipPreview(a,key,token,valid){
+  const controller=new AbortController();
+  let timer,startDirect;
+  const direct=new Promise((resolve,reject)=>{
+    startDirect=()=>{
+      if(!timer)return;
+      clearTimeout(timer);timer=null;
+      if(!valid()){reject(Error("预览请求已过期"));return;}
+      fetchAuthenticatedPreview(a,token,controller).then(resolve,reject);
+    };
+    // Recheck selection so an outstanding preload can become the foreground read.
+    const checkSelection=()=>{
+      if(!valid()||current===a.id)startDirect();
+      else timer=setTimeout(checkSelection,200);
+    };
+    timer=setTimeout(checkSelection,200);
+  });
+  const packed=tipImage(a,key).catch(error=>{
+    if(timer)startDirect();
+    throw error;
+  });
+  try{return await Promise.any([packed,direct]);}
+  catch(error){throw error.errors?.[1]??error;}
+  finally{clearTimeout(timer);controller.abort();}
+}
 async function loadImage(a) {
   const epoch=imageEpoch, token=session?.access_token, ticket=Symbol();
   a.loading=ticket;
@@ -459,15 +495,8 @@ async function loadImage(a) {
       }else{return;}
     }else{
       const key=tipPackKey(a);
-      if(key)blob=await tipImage(a,key).catch(()=>null);
+      blob=key?await readTipPreview(a,key,token,valid):await fetchAuthenticatedPreview(a,token);
       if(!valid())return;
-    }
-    if(!a.review_batch_id&&!blob){
-      const path=a.preview_path.split("/").map(encodeURIComponent).join("/");
-      const r=await fetch(config.url.replace(/\/$/,"")+"/storage/v1/object/authenticated/research-previews/"+path,{headers:{apikey:config.publishableKey,Authorization:"Bearer "+token},cache:"no-store",signal:AbortSignal.timeout(30000)});
-      if(!r.ok)throw Error("预览图读取失败，请检查授权。");
-      blob=await r.blob();
-      if(isPair(a)&&((a.preview_bytes&&Number(a.preview_bytes)!==blob.size)||(a.preview_sha256&&a.preview_sha256!==await hash(blob))))throw Error("审核图校验失败，请刷新候选列表。");
     }
     if(!types.has(blob.type)&&!(a.review_batch_id&&blob.name?.endsWith(".png")))throw Error("图片格式不支持。");
     if(a.review_batch_id&&!usedPack)blob=await pairFromBlob(blob);

@@ -460,7 +460,7 @@ function chart(canvas,p,changes,intervalId,focused,onSelect){
       msg.dataset.message="";msg.setAttribute("role","status");
       for(const [s,label] of [["accepted","整段通过"],["hold","待复核"],["rejected","淘汰录像"],["current","保存编辑"]]){
         const b=btn(label,()=>void save(s==="current"?a.status:s));
-        b.dataset.action=s;b.disabled=!editable||saving||s==="accepted"&&!retained;
+        b.dataset.action=s;b.disabled=!editable||saving||s==="accepted"&&p.intervals.length>0&&!retained;
         decision.append(b);
       }
       const undoButton=btn("撤销",()=>void undoLatest());
@@ -544,7 +544,7 @@ function chart(canvas,p,changes,intervalId,focused,onSelect){
     }
     async function save(status){
       const a=selected();if(!a||!draft||saving||!canEdit(a.project_id))return;
-      if(status==="accepted"&&!draft.intervals.some(i=>!i.excluded)){message("没有保留区间。请选择待复核或淘汰。");return;}
+      if(status==="accepted"&&draft.intervals.length>0&&!draft.intervals.some(i=>!i.excluded)){message("没有保留区间。请选择待复核或淘汰。");return;}
       if(Number(a.revision)!==serverRevision){message("该录像已有新审核。请重新读取后再提交。");return;}
       const changes={...clone(draft),status};
       if(equal(changes,baseReview)){message("当前审核无改动。");return;}

@@ -10,10 +10,11 @@
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="workspace-v2.css">
 <link rel="stylesheet" href="real-review.css?v=20261220-tip-v2">
+<link rel="stylesheet" href="tip-review.css?v=20261221-prescreen">
 <script defer src="config.js"></script>
 <script defer src="pair-publisher.js?v=20261203-1"></script>
-<script defer src="real-review.js?v=20261220-tip-v2"></script>
-<script defer src="app.js?v=20261220-real"></script>
+<script defer src="real-review.js?v=20261221-real-recording"></script>
+<script defer src="app.js?v=20261221-prescreen"></script>
 </head>
 <body>
 <aside class="sidebar">
@@ -39,17 +40,34 @@
         <div class="toolbar"><select id="reviewBatch" aria-label="选择项目或审核批次" hidden></select><select id="pairSource" aria-label="选择素材来源" hidden></select><select id="filter" aria-label="选择审核范围"><option value="pending">待审核</option><option value="accepted">已选出</option><option value="rejected">已排除</option><option value="all">全部</option></select></div>
       </header>
       <progress id="progress" value="0" max="1" aria-label="审核进度"></progress>
+      <div id="tipScreenToolbar" class="tip-screen-toolbar" hidden>
+        <label for="tipScreenFilter">初筛建议</label>
+        <select id="tipScreenFilter" aria-describedby="tipScreenSummary">
+          <option value="round">本轮复核</option><option value="all">全部建议</option><option value="candidate">建议优先复核</option>
+          <option value="hold_repeat">建议剔除 · 疑似重复</option><option value="hold_smooth">建议暂缓 · 纹理偏弱</option>
+          <option value="hold_quality">建议暂缓 · 质量待核</option><option value="unscreened">待初筛</option>
+        </select>
+        <p id="tipScreenSummary"></p>
+      </div>
       <div class="review-caption"><div class="truncate"><h3 id="assetName">尚未载入候选图像</h3><small id="assetMeta">Preview figure</small></div><div class="review-position"><span id="assetStatus" class="status-chip">待审核</span><span id="position">0 / 0</span></div></div>
-      <p class="hint" id="pairHint" hidden>左图 Passive 为关灯图，右图 Texture 为开灯减关灯后取非负值。每张图独立拉伸，仅供筛选，亮度不能跨图比较。均匀表面的 Passive 可能没有明显纹理。</p>
+      <div id="tipScreenDetail" class="tip-screen-detail" hidden>
+        <span id="tipScreenBadge" class="tip-screen-badge"></span><p id="tipScreenReason"></p><button id="tipScreenReference" class="btn" type="button" hidden>查看重复对照</button>
+      </div>
       <div class="focus-figure" id="figure">
         <div id="empty" class="empty"><svg width="46" height="46" viewBox="0 0 64 64" fill="none" aria-hidden="true"><rect x="7" y="9" width="50" height="46" rx="7" stroke="currentColor" stroke-width="2"/><circle cx="23" cy="23" r="5" stroke="currentColor" stroke-width="2"/><path d="M8 45l15-14 10 10 9-12 15 18" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><h3 id="emptyTitle">进入图像审核</h3><p id="emptyText">登录后自动加载共享图片。</p><button class="btn primary" id="emptyLoad">成员登录</button></div>
         <img id="preview" alt="当前候选图像" hidden>
+        <div id="tipPanels" class="tip-panels" hidden>
+          <button type="button" class="tip-panel" data-tip-zoom="passive" aria-label="放大 Passive 关灯图"><span class="tip-panel-title">Passive <small>关灯图</small></span><span class="tip-crop" data-panel="passive"><img id="tipPassive" alt=""></span></button>
+          <button type="button" class="tip-panel tip-panel-texture" data-tip-zoom="texture" aria-label="放大 Texture 纹理图"><span class="tip-panel-title">Texture <small>纹理图</small></span><span class="tip-crop" data-panel="texture"><img id="tipTexture" alt=""></span></button>
+        </div>
       </div>
       <div class="review-decision" aria-label="审核操作">
-        <button data-vote="accepted" class="decision accept" disabled><span class="decision-icon" aria-hidden="true">✓</span><span>Accept</span><kbd>1</kbd></button>
-        <button data-vote="rejected" class="decision reject" disabled><span class="decision-icon" aria-hidden="true">×</span><span>Reject</span><kbd>2</kbd></button>
+        <button data-vote="accepted" class="decision accept" disabled><span class="decision-icon" aria-hidden="true">✓</span><span id="acceptLabel">Accept</span><kbd>1</kbd></button>
+        <button data-vote="rejected" class="decision reject" disabled><span class="decision-icon" aria-hidden="true">×</span><span id="rejectLabel">Reject</span><kbd>2</kbd></button>
       </div>
+      <div id="tipNavigation" class="tip-navigation" role="group" aria-label="场景切换" hidden><button id="tipPrevious" class="btn" type="button">← 上一张</button><button id="tipNext" class="btn" type="button">下一张 →</button></div>
       <p class="review-hint">自动下一张 · ← → 切换 · Space 放大 · Z 撤销 <span id="queueStatus" role="status"></span> <button id="reviewConflicts" class="btn" hidden>查看同步冲突</button></p>
+      <details id="pairHint" class="tip-image-guide" hidden><summary>如何读图</summary><p>Texture 是开灯减关灯后取非负值，用于观察物体表面纹理。两幅图分别拉伸显示，请勿跨图比较亮度。</p></details>
     </div>
   </section>
   <section id="real-view" class="real-review" aria-label="TIP Real 真实数据审核" hidden></section>
@@ -84,5 +102,17 @@
 </main>
 <dialog id="loginDialog"><div class="panel-header"><h3>成员登录</h3><button data-close="loginDialog" class="btn">关闭</button></div><form id="loginForm" class="panel-body stack"><p id="loginHint" class="notice">后端未配置，暂不接受账号密码。</p><label for="username">邮箱 / 用户名</label><input type="text" id="username" required autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="100" placeholder="输入邮箱或校内用户名" disabled><label for="password">网站独立密码</label><input type="password" id="password" required autocomplete="current-password" disabled><button id="submitLogin" class="btn primary" disabled>登录</button><p id="loginError" class="hint" role="status"></p></form></dialog>
 <dialog id="activationDialog"><div class="panel-header"><h3>激活 Research Workspace 账号</h3></div><form id="activationForm" class="panel-body stack"><p class="notice">请设置网站独立密码。此邀请仅用于授权的研究工作区，不会访问你的学校或 ChatGPT 账号。</p><label for="newPassword">新密码（至少 12 个字符，包含字母和数字）</label><input id="newPassword" type="password" required minlength="12" maxlength="64" autocomplete="new-password"><label for="confirmPassword">确认新密码</label><input id="confirmPassword" type="password" required minlength="12" maxlength="64" autocomplete="new-password"><button id="activateAccount" type="submit" class="btn primary">验证邀请并设置密码</button><p id="activationError" role="status" class="hint"></p></form></dialog>
-<dialog id="zoomDialog" class="zoom-dialog"><div class="toolbar align-end"><button class="btn" data-close="zoomDialog">关闭 Esc</button></div><img id="zoomImage" alt="放大后的预览图"></dialog>
+<dialog id="zoomDialog" class="zoom-dialog" aria-label="放大预览">
+  <div class="toolbar align-end">
+    <div id="tipZoomControls" class="tip-zoom-controls" aria-label="放大范围" hidden>
+      <span id="tipZoomTitle" hidden></span>
+      <button class="btn" type="button" data-tip-mode="both" aria-pressed="true">并排</button>
+      <button class="btn" type="button" data-tip-mode="passive" aria-pressed="false">Passive</button>
+      <button class="btn" type="button" data-tip-mode="texture" aria-pressed="false">Texture</button>
+    </div>
+    <button class="btn" data-close="zoomDialog">关闭 Esc</button>
+  </div>
+  <p id="tipZoomStatus" role="status" hidden></p>
+  <div id="zoomPanel" class="tip-crop" data-panel="both"><img id="zoomImage" alt="放大后的预览图"></div>
+</dialog>
 </body></html>
